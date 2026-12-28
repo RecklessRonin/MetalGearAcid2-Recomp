@@ -30,4 +30,12 @@ run as a native program in the first place.
 - Online battles do not work.
 - There is no Linux version yet.
 - Windows may warn about an unknown publisher, because the files are not signed. Compare the
-  SHA-256 of your file with the one in `SHA256SUMS.txt`, beside the downloads.
+  SHA-256 of your file with the list below.
+
+## SHA-256
+
+```
+7cf785f68da6d1c0ff3e09c0a85d51fba3ef795f56b2cb29774094c49270207f  MetalGearAcid2-Setup.exe
+e3ac3610775428ad84feed505e5ce445f5d28dff17c41c90580fc77286a9c676  MetalGearAcid2.msi
+fa02dce027a30824565b3c5176d0d4ba05305dbf046e266451df036a9fd6c4db  MetalGearAcid2-Source.zip
+```
