@@ -199,6 +199,9 @@ stage overlays:
 | `mga2_stage_st0000` | `mgp_stage` | `0x09a0b500` | 187 | 187 |
 | `mga2_stage_a0001` | `mgp_stage` | `0x09a0b500` | 660 | 660 |
 
+The table is the state when these runs were made. Since then most stages have
+native code too: see [Native code for the stages](#native-code-for-the-stages).
+
 Each policy entry requires the observed path, module name, SHA-1, and runtime
 base. Code generation uses runtime JAL resolution and guest-byte verification.
 The two byte-identical resource overlays share one table, while activation and
@@ -356,7 +359,7 @@ fault, device loss, or host crash:
 The first D3D12 Arena attempt exposed a pre-existing fixed capture ceiling:
 one dense frame requested 240,003 decoded vertices against a 240,000-vertex
 limit. The renderer correctly refused a partial upload. Capture storage now
-grows within explicit 1,048,576-vertex and 262,144-batch safety bounds and can
+grows within explicit 4,194,304-vertex and 262,144-batch safety bounds and can
 spill into the existing fenced upload slabs. A regression test captures the
 exact 240,003-vertex case, and the identical 8x Arena rerun reaches
 presentation 45000.
@@ -881,7 +884,7 @@ replaces the corresponding illustration after a restart. Integer scales from
 1x to 8x are accepted. Software uses a native-resolution downsample; D3D12
 and Vulkan upload the higher-resolution artwork while retaining the PSP
 logical dimensions, UVs, and original texture padding. See the
-[card mod instructions](../README.md#card-illustration-mods).
+[card mod instructions](MODS.md#card-illustration-mods).
 
 An unmodded software replay using the new driver reproduced the
 presentation-38000 SHA-256 above. With a synthetic 4x Survival Kit replacement,
@@ -907,3 +910,590 @@ resource-loading path. The exported entries include masks and other
 non-illustration resources, and filenames are resource identifiers rather
 than friendly card names. Portraits, other UI artwork, and vector replacements
 remain separate follow-up work. No ISO-derived artwork is distributed.
+
+## The camera, roofs and the PS2 link
+
+The camera in play is the object with update function `0x088134c0` in the list
+at `0x08a79560`; its heading is 16 bits at `+0xa0`, and the game's stops are
+`0x2000` apart. The object at `0x089a5cc8` only copies it for the compass. The
+camera has a distance (`+0x1f8`, a number in map units) and a pitch (`+0x1fc`,
+16 bits for a whole turn) of its own for a map. The same pair is at `+0x200` for the
+nearer view while the cards are up (7000 and `0x12c0`), and at `+0x228` for looking
+around (30000 and `0x3200`). The first two may be changed at any time: the game reads the
+pair in use every frame and goes higher than the pitch where walls are in the way. The
+third goes once for a map into the view for looking around (`+0xaa0`), which keeps the
+distance at its `+0x38` and the pitch in the low half of `+0x30`. Changing
+only the first leaves the picture still while the cards are up; what is shown has to be
+measured, for instance by projecting someone's place with the picture's view matrix.
+
+Aiming at someone is shown by another camera (an entry of its own in the scene's list),
+without a distance. The scene that is drawn is at `0x08a4e100`: the view in use at `+0x08`,
+a copy of where that is at `+0x20` and of what it looks at at `+0x30`, both floats.
+`0x0880bc88` makes the matrices from that copy, once a frame. "Use OK?" (state 13) is
+shown by the map's own camera, held in place: its flags at
+`+0x300` then have `0x20` without `0x02`. With both, as in "NO AREA", the distance counts.
+
+What each button does during a move is at `+0x21c` in the turn (left, right, up,
+down: 0 step, 1 face, 2 lean, 3 leave the wall, 7 and 8 ladder) and `+0x220`
+(Circle, Cross, Triangle, Square: 9 finish, 10 back, 11 turn on the spot, 12 crawl, 13
+stand, 14 hit, 15 knock), with `0x40` added while it cannot be used. Triangle turns
+on the spot, where every direction faces and Circle hits, if someone stands that way. A step goes on
+while its direction is held; leaning, facing and ladders need a new press. The
+square at `+0x1e8` is already the next one when a step begins. `+0x1dc` points at the
+count of moves in use, `+0x1e1` standing or `+0x1e2` crawling.
+
+Everybody on the map is in a list at `+0x44` of the object at `0x08a5be00`, the next at
+`+0x40`: side `+0x60`, square `+0xae8` (x, height, z, facing as bytes) and its record
+`+0xaec`. Bit 0 of `+0xc` in a square's record: only crawling fits there, as under a cover. The game
+lists such a square as in reach only while they crawl. Most walls have no record of a square; the game knows them by where one can lean.
+
+Map squares include roofs. The game does not draw one the character is under,
+so squares at or above the lowest one over the character do not hide others
+from the pointer.
+
+`MGS3 SUBSISTENCE LINK` puts the title program in state 13, which tries for
+good to load an encrypted USB driver (`a864a5f2...`) from the disc. By its own
+text it exchanges MGS3 Subsistence photos to view in 3D and keeps them as "3D
+Photo Data"; "Load Photo Data" is on that same screen. No code was found there
+that writes cards, points or progress.
+
+## The title screen
+
+The title program is loaded at `0x09a0b500`. Its control task has the update
+function `0x09a12b78`: state at `+0x48` (2 press start, 6 main menu, 10
+difficulty, 13 link), rows left off the end of the menu at `+0x4c`, cursor at
+`+0x54` and difficulty cursor at `+0x5c`. The game has no key repeat here
+and does not go round at the ends; the cursor is put just past the other end
+before the game handles the press, so the game still makes the move.
+
+The display task is `0x09a13f38`, with its layout at `+0x40`: node count at
+`+0x54`, nodes at `+0x60`, and in a node its name at `+0x10`, flags at `+0x14` and
+drawn colour at `+0x1c`. The link row is the nodes `0x20ed1d` and `0xc8ec3e`.
+It is now **QUIT GAME**. Its words are the node `0x650938`, whose `+0x54` leads to
+the number of letters and a table of them: place, size and corners in the picture
+of the alphabet, all in sixteenths of a pixel. `title_screen.c` writes other
+letters into that table, so the row keeps the game's lettering and highlight, and
+`link_notice.c` takes the press before the game sees it, since state 13 never
+ends. The question and the way out are `quit_game.c`, which the options menu and
+Esc at the title use as well. The copyright line is the picture node `0x541e61`; the two added lines follow its
+visibility and fade, and are drawn by this project, not put into the artwork.
+
+The address, the credit and whether the link row is shown are the three settings
+at the top of `tools/mga2/title_screen.h`.
+
+The count at `0x08a7c52c` goes up with each picture since a button was pressed, and
+at 1800 the title starts one of its films. With the films off it is held at 0, so
+nothing starts and the music carries on. "Press start" is the nodes `0x6a34f4` and
+`0x305fbc`; the calmer flashing shows and hides them itself.
+
+## Thin lines at higher resolutions
+
+The menu's frames are pictures 184 by 24 dots, drawn over 184 by 24 pixels with
+smooth filtering. The PSP reads each dot in its middle, so what lies beside the
+picture in its texture never shows. With more pixels, the outermost ones are read
+nearly at the edge, where filtering mixes in half of the next dot: a line one
+pixel high across the row below. `sprite-edges.patch` keeps the reading half a dot
+inside for such pictures, one dot to a pixel, when the resolution is above the PSP's.
+
+## Moving pictures in menus
+
+A layout keeps the ones that run in a chain at `+0xa8`: next, name, 1 to repeat,
+time, length, speed as a float at `+0x18`. `0x088cf268` starts one that repeats,
+from a layout and a name. The arrow at the end of a page of text is `0xbe7797`,
+23 steps long; `calm_arrow.c` gives it a lower speed.
+
+## The Solid Eye
+
+Two entries need the folding viewer that came with the PSP game: a row of the
+SYSTEM menu in a turn and the theatre between missions. `SOLID_EYE_SHOW` in
+`solid_eye.h` brings both back. The turn menu is the task `0x08878e30` with its
+lists at `+0x1b4`: a list has its count, cursor `+8` and rows `+0xc`; a row has 16
+bytes, with flags at `+4` (4 to choose, 2 greyed and passed over) and a list inside
+it at `+0xc`. `0x088a7de0` returns the places the
+menu between missions leaves out, a set bit for each: 3 is the theatre. It holds the 47
+side-by-side `3D_*` films and nothing else; the cards' own films are in the deck editor.
+
+## The lesson about the deck editor
+
+Block 213 of the intermission's script, run while the first story variable is 12: part 0
+sets it to 13 and prepares, part 1 makes a list of what is to happen (what is new, pages,
+button presses), and part 2, called from the end of that list, sets it to 14. The loaded
+script's table is at `[0x08a7c3c8]` and its blocks at `[0x08a7c3d8]`. While the player is
+asked, part 1 is a short wait that calls itself. Skipped, it tells what is new and goes to
+its own last line. In a test the save's data after playing and after skipping differed only in
+the clocks and the turning model behind the menu.
+
+The red pages ("SOLID OFF!") are one task, `0x089a6da8`, made by `0x089a7244` with a number from 0
+to 4. Only the title's script shows one without the mode being on: before the logos, for some
+650 pictures. The others belong to the two entries above, or pass by themselves while bit 9 of the
+word at `+8` of the object at `0x089eca20` is 0. The script waits for its page, so the page is not
+left out: while its task is there, the game runs as fast as it can and no picture is shown. Some of
+the others wait for a button, so after 900 pictures a page is shown after all. A save may have the
+mode on, so that bit is cleared whenever the game reads its buttons.
+
+## Hiding parts of the HUD
+
+`0x088cdf64` draws a layout. Its layers (count at `+0x48`, 24-byte records at
+`+0x4c`) have flags at `+0x16`, and bit 0 hides the layer. The labels beside
+characters are the tasks at `0x0886fc8c` and the alert meter is `0x0887b340`;
+both have their layout at `+0x40`. The red digits and blocks that fly across
+the screen during an alert are the game's own.
+
+## Moving parts of the HUD
+
+A layout keeps its drawing steps as bytes in a list at `+0xa0`. `0x088b72d8`
+runs them through the 35 routines at `0x089eccf4`. Every list starts with step
+`0x0c` (`0x088b696c`) and ends with `0x21` (`0x088b70ec`). While a part is moved,
+these two table entries go through `hud_place.c`, which writes a marker (a GE
+NOP with data) before and after the layout. The GE then moves the 2D points in
+between, for every renderer. With all parts in their usual place the table is
+the game's own.
+
+The cursor for GE commands is at `[0x08a8809c]+8`. The tasks are the status panel
+`0x089a38e0`, alert meter `0x0887b340`, dial `0x0886ec84`, side buttons
+`0x08879ed4`, labels `0x0886fc8c`, hand `0x08888514` with its card pictures
+`0x08881a38`, and turn menu `0x08878e30`. The dial also has three 3D models at
+`+0x40`; the routine at `+0x90` of each sets its matrix, and is wrapped too.
+What draws the equipment boxes at the top right was not found, so they stay.
+
+## Texture records
+
+A picture is described by four words: the width in 12 bits, its logarithm in 4,
+the height and its logarithm likewise; the format in the low byte; the address
+of the pixels; and that of the palette. The texture registers only hold the
+rounded-up height, and what follows a picture in memory changes between runs,
+so texture packs use the record to find the end. Scenery is copied to video
+memory before it is drawn, but its record keeps the palette's address. Two runs
+of the first mission gave the same 156 names.
+
+Each stage's `_zar` on the disc is a zlib stream of named files, preceded by its
+unpacked size. The `.qar` files in it hold the texture packs (`.txp`): the
+count at `+8`, the offset of 16-byte records at `+12`, and pixels that are packed
+with zlib when the record's flags are 2. There are 370 different packs with 4,091
+different pictures. One, 1,024 high, is too large to be replaced. The names worked out
+from the disc equal those of the pictures drawn: 440 pictures from play in the
+tutorial and stage 04 were the same to the pixel. What is drawn and not on the
+disc was text being typed and one glow whose palette fades.
+
+## Films
+
+The 149 films in `PSP_GAME/USRDIR/mpg` are H.264, 480x272, 29.97 pictures a second,
+and no picture depends on a later one. The game writes them to `0x04000000`,
+`0x04088000` and `0x04110000` in turn, so a replacement is drawn when such a
+buffer goes to the graphics card. The game's film is still decoded: its picture
+count is the clock, which is why the two cannot drift. A film is known by its
+first two 2,048-byte blocks; the first alone is the same in `3D_girl_208` and
+`mgs1_pack`. The count is also written past the right edge of the buffer, because
+the renderer only uploads memory that changed.
+
+The settings of the pictures (PPS) change during a film. Windows' own MP4 writer
+keeps the first and drops the rest, which breaks the pictures, so the originals are
+saved by a small writer in `film_mod.c`.
+
+A test film with its number drawn on every picture matched the game's count in
+every sample: at 30 and 60 pictures a second exactly, and also at the full speed of
+F2. Tried in the game were the opening and one card film shown in its place.
+
+## The deck editor's list
+
+The editor is the task whose update is `0x09a14420` in the intermission stage. It keeps the cards
+it shows as `{u16 count[2]; s16 card[2][0x24e]}` at `+0x4c`, one list for each character, copied
+from a list kept for every tab when a tab is chosen (`0x09a12064`). Copies in the deck are bytes at
+`+0xe26`, for every card, and the checks when adding a card or leaving use only those. Nothing but
+the rows, the cursor and the scroll bar reads the list.
+
+So `deck_find.c` shortens or reorders the list after the game has filled it and calls the game's
+own three drawing routines. An empty list is fine while a tab is being chosen: the game then does
+not open it. Inside the list the cursor must be on a card, so filters that leave none are dropped.
+
+Card types are attributes: `0x42` weapon, `0x40` action, `0x41` item, `0x2b` character, otherwise
+movement. `0x62` is the set and `0x91` the copies a deck may hold.
+
+Seen in the game with the 17 cards of an early save, and with all 565 cards given to a test copy:
+every filter and order, adding and removing in a filtered list, card details, leaving. Not seen:
+two characters with a deck each, and a real keyboard (keys were sent by the test).
+
+## Saving
+
+A save is 0xbe90 bytes: the word at `0x08a9aefc`, 0xa28c bytes of player data and 0x1c00
+bytes of story script variables. The game saves its own copies of the last two, at
+`[0x089eca24]` and `[0x089eca2c]`. It makes them from the live ones at `[0x089eca20]` and
+`[0x089eca28]` at each checkpoint (`0x088a890c`), such as entering the menu between missions
+(task `0x09a1603c`). So an autosave written while that menu waits holds the same bytes as a
+save made by hand there. In a test, a loaded autosave matched the save made by hand after it.
+
+The save screen is in the same program as that menu. Its texts are pointers at `0x09a264b0`,
+0xcc bytes for each language; variable 0x65 numbers the area. The key is at `0x09a2435c`.
+Two clocks (0x3c, 0x40) and the turning of the model behind the menu (0x5ee4 to 0x5f03)
+always differ, so they do not count as something new to save.
+
+On loading, the game reads the slot's name as a number to remember the last slot used, and
+ignores one that is not from 1 to 100. A name with letters is therefore safe.
+
+The game greys SAVE in the SYSTEM menu in the stages of the training, whose names
+start with `tu`, and there is no menu between missions until the training is over.
+So nothing at all was saved in the first hour. Saving works there: a save made in
+the training came back with CONTINUE to the same turn, and play went on. The port
+sets that row's flag (`training_save.c`). Other missions are left to the game.
+
+### Cards from the first game
+
+The import screen asks for a save of the first Metal Gear Acid and gives one of its cards
+and a hundredth of its points. The port asks whether the player played it, and hands the
+screen a save made up in memory (`first_game.c`) with every card and 5400 points. The
+game does the rest, so nothing is given that a real save would not give.
+
+The screen is the task `0x09a17914` in the system list. Its list has the index at `+0x614a`,
+the row on the screen at `+0x6148` and the top at `+0x614c`, with the number of cards at
+`+0x4c`. `+0x614e` is 3 while the list is up and `+0x6152` is not 0 while it asks "Do you
+want this card?".
+
+## Skipping scenes
+
+Scenes set story variables, load stages and give cards along the way, so jumping over one
+could leave the story broken. Skipping therefore plays the scene for real: no waiting between
+pictures, no sound, two pictures a second shown, and Circle pressed while someone is speaking
+(task `0x0891e080` in the control list). `mga2_menu_scene` says when to stop: a question, a
+menu, a page of the guide, or the player's turn. Another side's turn is not skipped.
+
+## Letters
+
+The game has two fonts with smooth edges, at `0x08a9a500` (cells of 24 by 24 dots) and
+`0x08a9a544` (10 by 10), with four shades to a dot. `0x088a2d00` draws a text with them into
+a picture of 16 shades, at twice the PSP's resolution. In front of each picture stands a
+description: its row length and size, the address of its first dot and the font. A picture is
+known by that, so no list of texts is needed. A text wider than 512 dots is two pictures: the
+first 512 dots, and the rest at the address at `+0x250` of the description.
+
+**Smoother letters** enlarges such a picture two to four times and makes its edges narrower:
+a small blur, then a steeper step around the middle shade. Only the picture gets more dots. It
+is laid on the same place, so every letter keeps its position and size and no text can
+outgrow its box. The game's light letters have a grey edge: their three part shades
+are darker, not only thinner. **Edges of letters: Dark** draws the letter in its full colour
+to the middle of the edge and puts a thin black line outside it. Below three times the PSP's resolution it would change nothing, because the
+screen shows no more than the game's own dots. The pixel letters of menus and titles are part
+of the screens' artwork and stay as they are.
+
+A text picture has the size of a texture, and only `+0x08` by `+0x0c` of it is text. The rest
+is whatever was in memory (a box of 672 by 112 is in textures of 512 and 256 by 128), so it is
+left out before enlarging. Its blur and dark edge would reach the last row that shows.
+
+**Small cards.** Use, Move, Equip, Trap, Linkage and Supplement in the corner of a small card, and
+its cost, are not text but pictures in `lay_card_prm3d.txp`: 68 to 85 and, for the numbers, 38.
+Their letters are five dots high, and enlarging them as a texture ran them together ("Use" looked
+like "Usc"). The large card's pictures of the same words are in the same pack (39 to 56, and 19), at
+nearly twice the size; the numbers are exactly twice as large. A pack in memory is a table of
+16 bytes for each picture, in the order of the disc, so the large one is found from the small one's
+place and checked by its hash. `card_words.c` draws the small word from it at the resolution in
+use, with the black line around it. It belongs to **Letters: Smoother**, needs a picture sharpness
+of 3 or more and leaves the software renderer alone. A picture in a texture pack comes first.
+
+## Typing
+
+The only text the game asks for is the Password: its title program fills in a request for the
+PSP's keyboard and waits (`0x09a0c434`), for up to 12 capital letters. One of the 27 it
+knows has a digit, so digits can be typed too. The answer is compared
+with a list that its script hands over. The nickname is only read by the wireless lobby.
+
+`text_entry.c` draws a keyboard while the game keeps running and asking. The window code puts
+what is typed into a small queue (`sr_input_typed`), in the player's own layout: SDL's key
+names for Direct3D 12 and Vulkan, Windows characters for the software renderer. While text is
+typed no key is a button, and Esc, F10 and F11 do nothing else. SDL is not asked for text
+input, since that opens the system's keyboard on some machines. The card search reads the same
+queue.
+
+## The words about a Memory Stick
+
+Every text goes through `0x088a2d00`, so the port looks at it there (`save_words.c`) and hands
+over other words. The disc's text is never changed. Only English is replaced; each has the
+lines and width of its original:
+
+| Where the game says | Now |
+|---|---|
+| that it is checking the stick, at the start | It saves automatically; do not close it while the icon shows. With the autosave off: Checking your save data |
+| that the stick is not inserted correctly, with the space it needs | The save folder cannot be used, and the same space |
+| that the stick lacks space, with the space it needs | Not enough space for save data, and the same space |
+| whether to delete data on the stick to make space | Delete some of your save data to make space? |
+| to insert a stick with a save of the first game | Did you play the first "Metal Gear Acid"? Then take one of its cards with you, and some PTS to spend. |
+
+The pictures of a Memory Stick above the messages are left out by their hashes
+(`card_mods.cpp`), unless a texture pack has one for them.
+
+`wrap_functions.py` puts the port's function in front of the game's in a copy of the generated
+code.
+
+## Native code for the stages
+
+The disc has 76 stage folders with 71 different programs, all linked for
+`0x09a0b500`. They hold about 55,000 functions, but only some 5,500 different ones:
+each stage has its own copy of the same library code at other addresses. Written
+out in full they are a gigabyte of C. `share_code.py` keeps one copy of each and
+passes the constants that differ in a table, which leaves 104 MB. It turns every
+use back into the generated text and stops if that is not identical. The check of
+the code in memory before each function is unchanged in what it accepts, and is
+now one loop over a table (`stage_code.c`). `mga2.exe` grew from 140 MB to 187 MB;
+generating takes about 3 minutes and compiling the stages about half a minute.
+
+62 programs are included. Left out are the leftovers `try0000`, `try0001`,
+`try0100`, `try0200`, `arena_test`, `st_debug` and `pic_story_e3`; `link00`, which
+needs a PlayStation 2; and `lobby`, for wireless play. They run in the
+interpreter if they are ever loaded.
+
+To compare, a test copy began a new game with each stage in place of the
+tutorial and pressed the same buttons with and without that stage's native code
+(`SR_DISABLE_NATIVE_MODULES`). For each of 56 stages, 14
+pictures and the whole of the game's memory at the same 14 moments were identical.
+`init`, `title` and `resource` run at every start and were compared before. Three
+stages could not be compared this way: `a0001`, `a0001b` and `st0801` read through
+an empty pointer when begun like this, where the interpreter stops on purpose and
+compiled code, like the PSP, reads on.
+Two settings were needed. `SR_RTC_FIXED_TICK` fixes the clock.
+`SR_TIMESLICE` makes the time slice so long that it never runs out: interpreted
+code does not count towards it, so threads would otherwise change places at other
+moments. This covers the opening minute or so of each stage, not whole missions.
+
+## Music
+
+The 93 files in `PSP_GAME/USRDIR/a3p` are RIFF ATRAC3plus, 44.1 kHz stereo at
+376 bytes a frame, most with a `smpl` loop. Six are silent placeholders. As in
+the PSP's library, `0x170` samples of codec delay follow the encoder's own.
+
+## Arena speed on 24 December 2026
+
+At 4x resolution, 4x textures, SMAA and D3D12 in real time without sound, the
+Easy match measured 59.94 displayed and 30 new pictures a second while waiting
+for a card (about 8,000 displayed pictures, none late but for the last). The
+opening scenes had 19 pictures over 20 ms, the longest 66 ms, when the match
+loaded and when effects were first used. This is one route on one PC (RTX 5070
+Ti), not an acceptance run: later fights and the Fortune scene were not reached.
+
+## Screens found for the mouse
+
+- Turn state 17 is the map view, entered with Triangle. State 18, picking another
+  card, is in the code but no shipped card has the ability that opens it.
+- The area selector (`0x08865bc4`) is in the system task list `0x08a79670`. The
+  turn's own square (`+0x1e8`) is only set while moving, so the character's
+  position is read instead.
+- A card's details are task `0x0890e2d4` in `0x08a79780`: page `+0x48`, pages
+  `+0x4c`, title text handle `+0x60`. The title's y (`+0x64` in the text) is 23 in
+  a mission and lower in the deck editor.
+- Card texts use the letters of the cross and square buttons for "3x3" and attack
+  areas. Those uses are moved to two Japanese letters the US game never prints.
+- The theatre's list (`a81705`, 272 rows) and warning (`fb240f`, 264 rows) are
+  whole 16-colour pages with the button symbols painted in.
+
+- In the hand (turn state 2, `0x088e0b68`) the cursor is the byte turn `+0x1bc` and the
+  choice the byte `+0x1bd`: up sets 0, use, and down 1, move. Left and right step to
+  the next card in state 1, then `0x088e0810` builds the display again from the
+  cursor alone. Circle takes the other choice when the card has only that one.
+- The card in each place is a halfword at hand list `+0x9c`, and what can be done
+  with the one chosen is counted at `+0xbc`. Card records are at `0x08a910d4`,
+  `0x34` bytes each, with a halfword at `+0xe`: 0 move only, 1 equip, 2 use, 3 attach.
+- In the hand's layout, node `0xac54ce` holds the left and right arrows and
+  `0x6aa461` the list of choices. The game shows and hides their parents. Its animations
+  show both nodes again whenever a card or the whole hand comes up, so they are hidden
+  as the layout is drawn (`0x088ce33c`): at any other time they are there for a picture.
+- The hand list has `+0x44` 0 once its cards are there, `+0xb4` not 0 while they come up
+  or leave, and at `+0xb8` the place shown as chosen, a few pictures after the cursor.
+- A step from an empty place in the hand first goes to the next card there is, so a
+  cursor written there ends on the wrong card.
+- Some cursors in a task are copies that the game writes and does not read. The turn
+  menu's own are the halfwords `0x089ed600` and, for SYSTEM, `0x089ed59c`; the guide's
+  is the halfword guide `+0x160`, not `+0x15c`.
+- The deck list keeps its row on the screen at `+0x6396` beside the index `+0x6398` and
+  the top `+0x639a`, and the theatre at `+0x29e0`, `+0x29e2` and `+0x29e4`. Index and
+  row have to be written together. The options redraw only the row that is left by a
+  step, so the port lends that step the handle of the row really left, and puts it back.
+- Every screen with a cursor, and how pointing reaches it. All go there in one press:
+  title menu, difficulty, options; hand, discard, turn menu and its submenu, guide,
+  equipment slots and view, targets, area squares; the menu between missions, deck
+  tabs and list, theatre, card shop. Prompts, yes and no, and card details are buttons.
+  The port's own menus have no cursor of the game's.
+- The map selection (task update `0x09a17804`): place at `+0xb4`, 16 places of 0x60 bytes from
+  `+0xc0`, each with its neighbours down, right, up and left at `+8`. The goal is lent as a
+  neighbour for one press. Its joint in the model (`+0x1308`) and the matrix at `0x08ab38c0` give
+  its position on the screen. From places 0 to 9 the inside of the last building is not shown.
+- Extra missions there (state 3, a place that is done): chosen `+0xb8`, count at the place's
+  `+0x34`. The mark is a running animation, `sel1` to `sel10`, in the layout's list at `+0xa8`. The
+  game removes it by the name of the old choice, so for that press the name is changed too. It
+  is freed then, or kept by name (list at `+0xac`) if bit 0 of the layout's `+0xc` is set.
+- A turn (task `0x08a79670` list, update `TURN_UPDATE`) draws with its cursors before it
+  asks `0x088dfcec` for the newly pressed buttons. A cursor written when the pad is
+  read shows the wrong target's numbers for one frame, so it is written in there.
+- The area selector paints the marked square: the colour of the square left is kept at
+  `+0x54` and put back from there, so it is lent together with the mark.
+- The menu between missions (`0x09a1603c`) rolls with the places above and below the one
+  left. For a jump the place left and its picture are lent to the one beside the goal.
+- The card shop is task `0x09a1be1c`: state `+0xc8` (2 tabs, 3 packs, 4 single cards,
+  5 selling, 6 cards drawn), step `+0xd0`, shop level `+0xb0`, number of packs `+0xb4`,
+  their ids from `+0xb8`, tab `+0xd8`, pack `+0xdc`, card `+0xe0`, an animation running
+  `+0x48`. Selling is task `0x09a1e7a4`, with the deck list's table: view `+0x2c28`, row
+  `+0x2c2e`, index `+0x2c30`, top `+0x2c32`. Circle on a pack or a card buys at once.
+
+## START pressed by the runtime
+
+Without a controller the runtime pressed START for 4 of every 240 frames, for
+unattended runs. `pad.patch` keeps that to runs that set `SR_PAD`. Test runs with
+`SR_NOINPUT` never had it, so they did not show the problem.
+
+## How text on screen is kept
+
+Text is drawn into pictures by `0x088a2d00`. It has five callers:
+
+- Text boxes, tasks `0x089864a8` and `0x08987b8c`: text `+0x50`, size `+0x54`,
+  changes `+0x4c` (bit 0: draw the text again), asleep bit 5 of `+0x0c`. The step at
+  `+0x48` is 0 to hide the box and draw it in the next picture, and 1 to draw it now:
+  a text changed from outside is drawn with 1, or the box blinks.
+- Speech, objects of kind `0x400` in the list at `0x08a80fec`: text `+0x21c`
+  (0 once typed), letters shown `+0x40`, next page `+0x38`, time waited `+0x1f0`
+  (0 only between two drawings), picture `+0x350`, its size `+0x1c8`. Each letter
+  typed draws the whole text again, over several frames.
+- Labels in layouts (`0x088d018c`), none of which was seen to name a button.
+
+Words made of single letters, such as the title's, are layout parts of type 10
+with bit 19: letters at `*(+0x54)+4`, 24 bytes each (place, size, picture, the
+character), number of them in the high half of `*(+0x54)+8`. `0x088c9458` places
+them from the font (layout `+0xd0`) and alphabet (`+0xf8`).
+
+## Life, alert and the rest of the HUD
+
+- Characters are tasks with the update `0x088201bc` in the list `0x08a79670`: life
+  `+0x50`, maximum `+0x52`, both halfwords. Each bullet that lands is one drop. The
+  player's is the one whose turn (camera `*(0x08a5be00)+0x40`, character `+0x58`,
+  state `+0x134`) reaches state 2, picking a card.
+- The alert meter's task `0x0887b340` holds the value at `+0x50`: 10000 a phase,
+  above 20000 is a full alert. The game writes it from the mission every frame.
+- Status panel `0x089a38e0` and camera dial `0x0886ec84` are in the display list.
+  The dial has three models (`+0x40`, `+0x44`, `+0x48`, hidden with `0x3000` in
+  `+0x5c`) and a layout at `+0x4c`. The buttons at the sides, `0x08879ed4`, are in
+  the control list `0x08a79780`.
+
+## Why surfaces looked blocky at 4x
+
+With `d3d12_full_rate = 0` the renderer colours one point for each PSP pixel (4x4
+shading at 4x), so only edges gained from the resolution and most of a 4x texture
+was never seen. `smooth_surfaces` colours every pixel and samples 3D draws with 16x
+anisotropy, with smaller sizes of each enlarged texture down to the game's own.
+2D draws keep their sampler, so pictures side by side gain no seams.
+
+Film frames are written by the processor at 480x272 and were enlarged by repeating
+pixels, in `upload_color`. A film frame is known there by 68 of its pixels, noted
+when it was decoded, so nothing else is smoothed.
+
+In a mission the film's buffers are also known as places the game draws to, so each
+picture was enlarged for `upload_color` as well, before it was shown: 45 to 55 ms at 8x.
+`film-mission.patch` leaves a film's picture out of that when nothing is drawn in the
+same frame. Card 150 at 8x with smoother films went from 17.5 to 30 pictures a second,
+card 151 from 17.6 to 30.
+
+The frame after a film in a mission does draw something, so there every waiting picture is
+put on the graphics card at once: 94 ms at 8x, on the film's last picture.
+`film-upload.patch` shares that work among eight threads, writes no pixel twice and does
+not clear 64 MB first: 35 ms, and a film picture costs 4 ms in place of 11.
+
+A graphics card has so little to do during a film that it saves power: in eight seconds from
+2685 to 380 MHz, and its memory from 13801 to 810. The first pictures of the map after it
+then took 135 and 90 ms instead of 17, most of all in full screen. `film-awake.patch` copies
+1 GB inside the card after each film picture at 4x and up, which takes about 9 more watts
+at half of that and 22 at twice, against 70 for the map. With it no picture after the film
+takes over 40 ms, apart from the two on the black screen.
+
+What is left cannot be seen. A film ends on a still card with the game's name, then the screen
+is black for about 22 frames, then the map comes out of white. Three films (cards 150, 181 and
+182) five times each, full screen at 2560x1440 and 8x: the frame that ends the card took 30 to
+53 ms, where a film picture takes 33. On the black screen one frame took 110 to 154 ms each
+time, and the one before it 44 to 77 ms in three of the fifteen. The map's first 100 frames were
+all under 24 ms, and the slowest up to the 150th took 34. The long black frame is counted as the
+game's own code, but a sampler hardly found the game's functions at work in it: the time is
+probably spent waiting, for what is not known. Nothing was changed for it.
+
+## Ending a film
+
+- `0x089b0008` decodes a film's pictures and `0x089b06d8` shows them, each on its own
+  thread. Their eight pictures, and at `+0x8c` flags, `+0x94` the second thread and
+  `+0x98` the semaphore for a picture that is ready, are in one block.
+- With no picture ready, `0x089b06d8` looks at its flags, sleeps 16.7 ms and waits for
+  that semaphore, without looking at the flags again. `0x089b05f4` ends it: flag
+  `0x08000000`, `sceKernelReleaseWaitThread`, `sceKernelWaitThreadEnd`. Released from the
+  sleep, the thread went on to wait for a picture that never came, and the game waited
+  for it on a black screen. `film_stop.c` sets the flag and signals the semaphore first.
+- The other threads of a film look at their flags after each sleep.
+
+## Views, and what the game leaves out
+
+- Four views at `0x08ab3800`, `0x2f0` apart: camera `+0x00`, view matrix `+0x40`,
+  projection `+0x80`, both multiplied `+0xc0`, size `+0x1b0`/`+0x1b4`, flags `+0x1cc`
+  (bit 0: in use). `0x088aae48` works the matrices out.
+- `0x088ac938` tests a box (model matrix, low corner, high corner, views to test) and
+  `0x088ac824` a point. Both return a bit for each view that cannot see it, or -1 for all.
+  `0x0881242c` turns a world point into a place on screen and says whether it is in view.
+- `0x088b3724` tests the box of a model, or of one of its parts, with the matrix in the
+  vector registers (`v[112]` on): 2 is out of view, and 2 in a part's halfword leaves it out.
+  Characters go through this one, called from `0x088b4100` and `0x088b3964`.
+- `0x0886f200` puts a character's face and numbers beside it: places around it are tried
+  with `0x0886f158` (32 by 64, inside the view's size), and a corner is used if none fits.
+- `0x088b6a14` takes the picture's edges for the flat things that follow, and quads are cut
+  at the copy it keeps at `0x08a7e470` (right, left, bottom, top).
+- `0x08873920` and `0x08873a94` put a character's label at its place on screen, kept between
+  0 and 480. `wide_scene.c` moves those limits out where `0x088738ec` and `0x08873114` take it.
+- `wide_scene.c` replaces the four on wide screens, with the left and right limits moved
+  out. `wrap_functions.py` renames the game's own in a copy of the generated file.
+
+The picture stays 480 by 272 on wide screens. While a scene is drawn everything is squeezed
+sideways about its middle, and the result is stretched over the window, so there is room
+beside the old edges. Pictures without a 3D scene are left as they were. Wide or not is
+decided at the first draw of a picture, from the one before it. Places on the screen keep
+the PSP's numbers: what was gained is left of 0 and right of 480.
+
+## The opening of the Research Block (`st0400`)
+
+- One picture of it, the first after the fade to the bodies, draws 5,091 curved patches, each
+  once. That is about two million vertices. The limit of 1,048,576 stopped the game there, on
+  either route and with any setting. `full-picture.patch` raises it to 4,194,304.
+- Its wide views took 62 ms a picture (median, 5,000 and more draws, 8x, an RTX 5070 Ti), nearly all of
+  it on the processor: 29 ms working out the curved surfaces, 13 ms turning them into triangles, 5 ms
+  copying. The graphics card was not the limit. Two patches bring it to 33 ms:
+  - `patch-index.patch` sends a patch as its 81 points and an index list, not as 384 points: 54 ms alone.
+    Only D3D12 takes index lists. `SR_D3D12_NO_INDEXED=1` switches it off, for ordinary draws too.
+  - `kept-surfaces.patch` keeps the last few thousand surfaces it worked out, up to 64 MB, and uses one
+    again only when every control point is the same bit for bit. `SR_GE_KEEP_SURFACES_OFF=1` switches it off.
+- The scene is block 269: 274 and 275 walk Snake in and ring, 285 lets him stand up, 267 ends it.
+  Text lines are shown by block 44, the ring is 58 and a camera is 93.
+- Begun on its own, the stage stays black: it waits for what the change from the mission before
+  writes. Three script variables are enough: `12000098` = 14 and `11000000` = 34 before its
+  script runs, `11100180` = 4 after. A variable is a type (1 short, 2 and 3 byte), a store and
+  an offset: store 8 is at `*0x089eca20`, store 1 at `0x08a7c40c`, any other at `*0x089eca28`.
+- Vulkan has a limit of 131,072 vertices and 4,096 batches for one submission. It submits what
+  it has and goes on, so it does not stop there. The software renderer keeps no picture's
+  vertices. This is from reading the code; the scene was not played with either.
+- At 8x with 4x textures and smooth surfaces the whole opening plays into the mission, in a
+  window of 2560 by 1440 and with ultrawide at 2560 by 1072. Half of the pictures take 16.7 ms
+  or less; about one in ten, all in the wide views, takes 50 to 87 ms, so those run at some 15
+  to 20 pictures a second. The program's memory peaks at 2.8 GB.
+
+## When a renderer cannot start
+
+- `mga2.exe` was linked to `vulkan-1.dll`, a file that comes with graphics drivers. Without it
+  Windows ends the program before its first line (0xc0000135), with Direct3D 12 chosen too. It is
+  now loaded when the first Vulkan function is called, which is only after SDL has found it.
+- The choice is made in `gui.c` (`renderer-start.patch`) and `tools/mga2/renderer_start.c`. Every
+  attempt cleans up after itself: a device that was made but then failed is released before the
+  next one is tried. Software shows its picture through SDL and Vulkan if it can and through a plain
+  window if it cannot.
+- `graphics.ini` files from before say `renderer = d3d12` even where the player never chose it. They are
+  read as a choice, so a failure asks instead of falling back by itself.
+- `SR_TEST_RENDERER_FAILS` makes steps fail, as a list with commas: `d3d12-adapter`,
+  `d3d12-swapchain`, `d3d12-shaders`, `vulkan-device`, `vulkan-swapchain`, `vulkan-shaders`,
+  `software-window`. `d3d12-lost@600` takes the real device away after 600 pictures, and
+  `vulkan-lost@600` acts as if a call had said so. `VK_LOADER_DRIVERS_DISABLE=*` hides the
+  Vulkan drivers from one program.
+- A mistake in `graphics.ini` or `input.ini` used to end the game without a word. The strict parsers
+  are unchanged; when one refuses a file, `sr_settings_read_lines` (`settings-mistakes.patch`) takes
+  the refused line out of the copy in memory and tries again. After 50 lines, or with a zero byte in
+  it, the file is not taken for a settings file and every usual setting is used. A `renderer` line that can't be
+  read counts as Automatic. A file with mistakes is not brought up to date at the start, so that it
+  is not written over. If `input.ini` gets a mistake while the game runs, the controls stay as they
+  were. The other files beside the game (`iso-path.txt`, `iso-check.txt`, `pso_keys.bin`, the
+  card catalogue) were already made again, passed over or named in the log when they are damaged.
+- A lost device ends the game with a message and a report. Going on would mean making every texture,
+  target and pipeline again in the middle of a picture, which none of the renderers can do.

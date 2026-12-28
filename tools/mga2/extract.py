@@ -9,6 +9,7 @@ import sys
 import tomllib
 
 from iso9660 import Iso, sha1_file
+from stage_link import ARCHIVE, read_link_table
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -29,8 +30,7 @@ def parse_args(argv):
     return parser.parse_args(argv[1:])
 
 
-def write_entry(entry, data, output_root):
-    iso_path = entry.path.lstrip("/")
+def write_entry(iso_path, data, output_root):
     destination = output_root.joinpath(*iso_path.split("/"))
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_bytes(data)
@@ -103,12 +103,17 @@ def extract_iso(argv):
                     f"{iso_path}: {actual_hash} != {expected_hash}"
                 )
             extracted.add(iso_path.upper())
-            pending.append((entry, data))
+            pending.append((iso_path, data))
             print(
                 f"  {iso_path:<52} {len(data):>10,} "
                 f"{actual_hash}"
             )
 
+        archives = {
+            entry.path.lstrip("/").upper(): entry
+            for entry in iso.files()
+            if entry.path.upper().endswith("/" + ARCHIVE.upper())
+        }
         for entry in sorted(iso.files(), key=lambda value: value.path.upper()):
             iso_path = entry.path.lstrip("/")
             upper = iso_path.upper()
@@ -135,8 +140,13 @@ def extract_iso(argv):
                 failures.append(
                     f"{iso_path}: {actual_hash} != {module_hashes[upper]}"
                 )
+            archive = archives.get(upper.rpartition("/")[0] + "/" + ARCHIVE.upper())
+            if upper in module_hashes and archive is not None:
+                pending.append(
+                    (iso_path[:-4] + ".rlc", read_link_table(iso.read(archive)))
+                )
             if upper not in extracted:
-                pending.append((entry, data))
+                pending.append((iso_path, data))
                 print(
                     f"  {iso_path:<52} {len(data):>10,} "
                     f"{actual_hash} {kind}"
@@ -150,8 +160,8 @@ def extract_iso(argv):
         return 1
 
     args.out.mkdir(parents=True, exist_ok=True)
-    for entry, data in pending:
-        write_entry(entry, data, args.out)
+    for iso_path, data in pending:
+        write_entry(iso_path, data, args.out)
     inventory_path = args.out.parent / "disc_inventory.json"
     inventory_path.write_text(
         json.dumps(

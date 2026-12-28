@@ -217,11 +217,6 @@ if errorlevel 1 (
     set "FAILED_STEP=Copying runtime assets"
     goto :command_failed
 )
-cmake -E copy_directory "%BUILD_DIR%\font" "%INSTALL_DIR%\font"
-if errorlevel 1 (
-    set "FAILED_STEP=Copying runtime fonts"
-    goto :command_failed
-)
 if "%SOFTWARE_ONLY%"=="1" goto :runtime_copied
 cmake -E copy_if_different "%BUILD_DIR%\SDL3.dll" "%INSTALL_DIR%\SDL3.dll"
 if errorlevel 1 (
@@ -232,7 +227,7 @@ if errorlevel 1 (
 :runtime_copied
 cmake -E make_directory "%INSTALL_DIR%\memstick"
 if errorlevel 1 (
-    set "FAILED_STEP=Creating the memory-stick directory"
+    set "FAILED_STEP=Creating the save folder"
     goto :command_failed
 )
 copy /Y "tools\mga2\launch-installed.bat" "%INSTALL_DIR%\Play Metal Gear Acid 2.bat" >nul
@@ -328,6 +323,7 @@ for %%F in (
     "tools\mga2\gen.py"
     "tools\mga2\local_files.py"
     "tools\mga2\prepare_iso.py"
+    "tools\mga2\stage_link.py"
     "tools\mga2\toolkit_identity.py"
 ) do if not exist "%%~F" (
     echo ERROR: The project checkout is incomplete; required file is missing:

@@ -1,0 +1,175 @@
+diff --git a/src/rt/graphics_config.c b/src/rt/graphics_config.c
+index 22e2fd9..1736d23 100644
+--- a/src/rt/graphics_config.c
++++ b/src/rt/graphics_config.c
+@@ -120,6 +120,7 @@ void sr_graphics_config_defaults(SrGraphicsConfig *config) {
+     config->hide_buttons = 0u;
+     config->smooth_surfaces = 0u;
+     config->smooth_video = 0u;
++    config->autosave = 1u;
+     for (int i = 0; i < SR_GRAPHICS_PLACES; i++) {
+         config->places[i].x = config->places[i].y = 0;
+         config->places[i].size = 100;
+@@ -388,7 +389,8 @@ int sr_graphics_config_parse(
+                    text_equal(name, "hide_dial") ||
+                    text_equal(name, "hide_buttons") ||
+                    text_equal(name, "smooth_surfaces") ||
+-                   text_equal(name, "smooth_video")) {
++                   text_equal(name, "smooth_video") ||
++                   text_equal(name, "autosave")) {
+             int parsed = toggle_from_name(value);
+             uint32_t *chosen =
+                 text_equal(name, "hide_labels") ? &config->hide_labels :
+@@ -397,14 +399,16 @@ int sr_graphics_config_parse(
+                 text_equal(name, "hide_dial") ? &config->hide_dial :
+                 text_equal(name, "hide_buttons") ? &config->hide_buttons :
+                 text_equal(name, "smooth_surfaces") ? &config->smooth_surfaces :
+-                &config->smooth_video;
++                text_equal(name, "smooth_video") ? &config->smooth_video :
++                &config->autosave;
+             if (parsed < 0) {
+                 set_error(
+                     error, error_size, line_number,
+                     "expected off or on", value);
+                 return 0;
+             }
+-            setting = 512u << (chosen - &config->hide_labels);
++            setting = chosen == &config->autosave ? 1u << 31 :
++                      512u << (chosen - &config->hide_labels);
+             if (seen & setting) {
+                 set_error(
+                     error, error_size, line_number,
+@@ -604,7 +608,8 @@ int sr_graphics_config_save(
+         config->hide_labels > 1u || config->hide_alert > 1u ||
+         config->hide_status > 1u || config->hide_dial > 1u ||
+         config->hide_buttons > 1u ||
+-        config->smooth_surfaces > 1u || config->smooth_video > 1u) {
++        config->smooth_surfaces > 1u || config->smooth_video > 1u ||
++        config->autosave > 1u) {
+         set_error(
+             error, error_size, 0,
+             "graphics config contains invalid values", NULL);
+@@ -634,7 +639,7 @@ int sr_graphics_config_save(
+     }
+     ok = fprintf(
+             file,
+-        "# PSP recomp graphics config v10\n"
++        "# PSP recomp graphics config v11\n"
+         "renderer = %s\n"
+         "internal_resolution = %u\n"
+         "texture_scale = %u\n"
+@@ -650,7 +655,8 @@ int sr_graphics_config_save(
+         "hide_dial = %s\n"
+         "hide_buttons = %s\n"
+         "smooth_surfaces = %s\n"
+-        "smooth_video = %s\n",
++        "smooth_video = %s\n"
++        "autosave = %s\n",
+         renderer, config->internal_resolution,
+         config->texture_scale, config->d3d12_full_rate,
+         anti_aliasing, config->skip_startup ? "on" : "off",
+@@ -662,7 +668,8 @@ int sr_graphics_config_save(
+         config->hide_dial ? "on" : "off",
+         config->hide_buttons ? "on" : "off",
+         config->smooth_surfaces ? "on" : "off",
+-        config->smooth_video ? "on" : "off") > 0;
++        config->smooth_video ? "on" : "off",
++        config->autosave ? "on" : "off") > 0;
+     for (int i = 0; ok && i < SR_GRAPHICS_PLACES; i++) {
+         const SrGraphicsPlace *place = &config->places[i];
+         if (place->x || place->y || place->size != 100)     /* only what was changed */
+diff --git a/src/rt/graphics_config.h b/src/rt/graphics_config.h
+index 453871f..2ad179e 100644
+--- a/src/rt/graphics_config.h
++++ b/src/rt/graphics_config.h
+@@ -56,6 +56,7 @@ typedef struct SrGraphicsConfig {
+     uint32_t hide_buttons;      /* on screen, unless the mouse is in use */
+     uint32_t smooth_surfaces;   /* finer sampling of what is drawn in 3D */
+     uint32_t smooth_video;      /* films enlarged smoothly */
++    uint32_t autosave;          /* keep a save of its own at the safe points */
+     SrGraphicsPlace places[SR_GRAPHICS_PLACES];
+ } SrGraphicsConfig;
+ 
+diff --git a/src/rt/savedata.c b/src/rt/savedata.c
+index 04b7547..8a5d7f8 100644
+--- a/src/rt/savedata.c
++++ b/src/rt/savedata.c
+@@ -737,6 +737,43 @@ static uint32_t do_getsize(uint32_t param) {
+ uint32_t sr_savedata_execute(uint32_t param);
+ static char s_picked[24];
+ 
++/* Write a save that the game did not ask for. The old one goes only when the new one is
++ * complete. The files are what do_save writes, without pictures. */
++int sr_savedata_store(const char *save, const char *file_name, const uint8_t *data,
++                      uint32_t size, const uint8_t key[16], const char *title,
++                      const char *save_title, const char *detail) {
++    char dir[MAX_PATH], next[MAX_PATH], old[MAX_PATH], fresh[24], spare[24], folder[64];
++    uint8_t hash[16] = {0}, copy_key[16];
++    uint32_t file_size = size, capacity = ((size + 15u) & ~15u) + 16u;
++    int crypto_mode = g_sdk_version > 0x0206ffffu ? 5 : 3;
++    snprintf(fresh, sizeof(fresh), "%s.new", save);
++    snprintf(spare, sizeof(spare), "%s.old", save);
++    snprintf(folder, sizeof(folder), "%s%s", SR_SAVE_PICKER, save);
++    save_dir(dir, sizeof(dir), SR_SAVE_PICKER, save);
++    save_dir(next, sizeof(next), SR_SAVE_PICKER, fresh);
++    save_dir(old, sizeof(old), SR_SAVE_PICKER, spare);
++    uint8_t *encrypted = (uint8_t *)calloc(1, capacity);
++    if (!encrypted) return 0;
++    memcpy(encrypted, data, size);
++    memcpy(copy_key, key, sizeof(copy_key));
++    mkdirs(next);
++    int ok = sr_savedata_encrypt(crypto_mode, encrypted, &file_size, capacity, hash,
++                                 copy_key) == 0 &&
++             write_file(next, file_name, encrypted, file_size) &&
++             sfo_write(next, title, save_title, detail, folder, 0, file_name, crypto_mode, hash);
++    free(encrypted);
++    if (ok) {
++        do_delete(SR_SAVE_PICKER, spare);
++        int had = dir_exists(dir);
++        ok = (!had || MoveFileA(dir, old)) && MoveFileA(next, dir);
++        if (!ok && had && !dir_exists(dir)) MoveFileA(old, dir);
++        if (ok) do_delete(SR_SAVE_PICKER, spare);
++    }
++    if (!ok) do_delete(SR_SAVE_PICKER, fresh);
++    if (sdlog()) fprintf(stderr, "savedata: STORE %s -> %s\n", dir, ok ? "done" : "failed");
++    return ok;
++}
++
+ static void sfo_text(const char *dir, const char *wanted, char *out, int cap) {
+     char path[MAX_PATH];
+     static uint8_t b[0x4000];
+@@ -825,6 +862,21 @@ int sr_savedata_pick(uint32_t param) {
+         if (strcmp(name, "<>")) add_slot(slots, &count, game, name);
+     }
+     if (!count && mode != SD_LISTALLDELETE) return 0;
++#ifdef SR_SAVE_AUTO
++    /* The slot written by sr_savedata_store can be loaded, but never saved to. */
++    if (mode == SD_LISTLOAD && !strcmp(game, SR_SAVE_PICKER) && !strcmp(slots[0].name, "001") &&
++        count < 99) {
++        char dir[MAX_PATH];
++        save_dir(dir, sizeof(dir), game, SR_SAVE_AUTO);
++        if (dir_exists(dir)) {
++            int last = count;
++            add_slot(slots, &count, game, SR_SAVE_AUTO);
++            SaveSlot automatic = slots[last];
++            memmove(slots + 1, slots, sizeof(slots[0]) * (size_t)last);
++            slots[0] = automatic;
++        }
++    }
++#endif
+     if (sdlog()) fprintf(stderr, "savedata: choosing between %d slots\n", count);
+     mga2_save_picker_open(mode == SD_LISTLOAD ? SAVE_PICK_LOAD :
+                           mode == SD_LISTSAVE ? SAVE_PICK_SAVE : SAVE_PICK_DELETE, slots, count);
+@@ -841,6 +893,12 @@ int sr_savedata_picked(uint32_t param, uint32_t *result) {
+         *result = MEM_R32(param + SDP_mode) == SD_LISTALLDELETE
+             ? do_delete(SR_SAVE_PICKER, name) : sr_savedata_execute(param);
+         s_picked[0] = 0;
++#ifdef SR_SAVE_AUTO
++        uint32_t did = MEM_R32(param + SDP_mode);
++        if (!*result && (did == SD_LISTLOAD || did == SD_LISTSAVE))
++            mga2_autosave_known(SR_HOST(MEM_R32(param + SDP_dataBuf)),
++                                MEM_R32(param + SDP_dataSize));
++#endif
+         if (MEM_R32(param + SDP_mode) != SD_LISTALLDELETE)
+           for (uint32_t i = 0; i < 20; i++)     /* the console tells the game which it was */
+             MEM_W8(param + SDP_saveName + i, i < strlen(name) ? (uint8_t)name[i] : 0);

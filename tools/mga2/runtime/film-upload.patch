@@ -1,0 +1,144 @@
+diff --git a/src/rt/gpu_d3d12/framebuffer.cpp b/src/rt/gpu_d3d12/framebuffer.cpp
+index 03305f2..57fd0fb 100644
+--- a/src/rt/gpu_d3d12/framebuffer.cpp
++++ b/src/rt/gpu_d3d12/framebuffer.cpp
+@@ -122,7 +122,6 @@ static bool s_legacy_destination_snapshots;
+ static bool s_disable_feedback_aliases;
+ /* Upload heaps are write-combined: scaled rows are built here, then only written to the heap.
+  * Duplicating rows by reading the heap back cost ~56 ms per movie frame at 2x. */
+-static uint32_t s_scaled_color_row[GE_D3D12_FRAMEBUFFER_WIDTH * 8u];
+ static uint16_t s_scaled_depth_row[GE_D3D12_FRAMEBUFFER_WIDTH * 8u];
+ 
+ static bool check_hr(HRESULT hr, const char *operation) {
+@@ -431,21 +430,24 @@ static bool immediate_submit(void) {
+     return true;
+ }
+ 
+-/* A film frame is written here by the decoder at the game's own size: draw it over smoothly. */
+-static void upload_film(const ColorTarget *target, uint32_t *destination, uint32_t row_pitch) {
++/* A film frame is written here by the decoder at the game's own size: draw it smoothly, or its
++ * replacement. Whether it did: then nothing else goes where the film is. */
++static bool upload_film(const ColorTarget *target, uint32_t *destination, uint32_t row_pitch) {
+     static uint32_t picture[MGA2_FILM_WIDTH * MGA2_FILM_HEIGHT];
+     const SrGraphicsConfig *config = sr_graphics_config_get();
+     const uint32_t bytes = target_bytes_per_pixel(target);
+     const uint32_t row_bytes = target->key.stride * bytes;
+     if (target->key.stride < MGA2_FILM_WIDTH ||
+         !sr_inrange(target->key.address + row_bytes * MGA2_FILM_HEIGHT - 1u))
+-        return;
++        return false;
+     const uint8_t *source = static_cast<const uint8_t *>(SR_HOST(target->key.address));
+-    if (!mga2_film_shown(source, row_bytes) ||
+-        mga2_film_draw(source, s_render_scale, reinterpret_cast<uint8_t *>(destination),
+-                       row_pitch) ||
+-        s_render_scale < 2u || !config || !config->smooth_video)
+-        return;
++    if (!mga2_film_shown(source, row_bytes)) return false;
++    if (mga2_film_draw(source, s_render_scale, reinterpret_cast<uint8_t *>(destination),
++                       row_pitch))
++        return true;
++    if (s_render_scale < 2u || s_render_scale > MGA2_FILM_SCALE_MAX || !config ||
++        !config->smooth_video)
++        return false;
+     for (uint32_t y = 0; y < MGA2_FILM_HEIGHT; y++) {
+         const uint8_t *row = source + (size_t)y * row_bytes;
+         for (uint32_t x = 0; x < MGA2_FILM_WIDTH; x++) {
+@@ -456,6 +458,44 @@ static void upload_film(const ColorTarget *target, uint32_t *destination, uint32
+         }
+     }
+     mga2_film_enlarge(picture, s_render_scale, reinterpret_cast<uint8_t *>(destination), row_pitch);
++    return true;
++}
++
++typedef struct {
++    const ColorTarget *target;
++    uint32_t *destination;
++    bool film;
++} EnlargeJob;
++
++/* Some rows of a target, each pixel as large as the render scale. Every byte is written: the
++ * memory was used for something else before. */
++static void enlarge_rows(void *with, uint32_t first, uint32_t last) {
++    static thread_local uint32_t row[GE_D3D12_FRAMEBUFFER_WIDTH * MGA2_FILM_SCALE_MAX];
++    const EnlargeJob *job = static_cast<const EnlargeJob *>(with);
++    const uint32_t scale = s_render_scale, width = render_width();
++    const uint32_t stride = job->target->key.stride, format = job->target->key.format;
++    const uint32_t bytes = target_bytes_per_pixel(job->target);
++    for (uint32_t y = first; y < last; y++) {
++        uint32_t *to = job->destination + (size_t)y * scale * width;
++        const uint32_t from = job->film && y < MGA2_FILM_HEIGHT ? MGA2_FILM_WIDTH : 0u;
++        const uint64_t address = (uint64_t)job->target->key.address + (uint64_t)y * stride * bytes;
++        const uint64_t end = address + (uint64_t)stride * bytes - 1u;
++        const bool there = end <= UINT32_MAX && sr_inrange((uint32_t)address) &&
++                           sr_inrange((uint32_t)end);
++        const void *source = there ? SR_HOST((uint32_t)address) : nullptr;
++        for (uint32_t x = from; x < GE_D3D12_FRAMEBUFFER_WIDTH; x++) {
++            uint32_t pixel = 0;
++            if (there && x < stride)
++                pixel = ged3d12_framebuffer_decode_pixel(
++                    bytes == 4u ? static_cast<const uint32_t *>(source)[x]
++                                : static_cast<const uint16_t *>(source)[x],
++                    format);
++            for (uint32_t i = 0; i < scale; i++) row[x * scale + i] = pixel;
++        }
++        for (uint32_t i = 0; i < scale; i++)
++            memcpy(to + (size_t)i * width + (size_t)from * scale, row + (size_t)from * scale,
++                   (size_t)(width - from * scale) * 4u);
++    }
+ }
+ 
+ static bool upload_color(ColorTarget *target) {
+@@ -478,51 +518,8 @@ static bool upload_color(ColorTarget *target) {
+         return false;
+     }
+     uint32_t *destination = static_cast<uint32_t *>(upload.cpu);
+-    uint32_t format = target->key.format;
+-    uint32_t stride = target->key.stride;
+-    uint32_t bytes_per_pixel = target_bytes_per_pixel(target);
+-    memset(destination, 0, (size_t)upload_size);
+-    for (uint32_t y = 0;
+-         y < GE_D3D12_FRAMEBUFFER_TEXTURE_HEIGHT; y++) {
+-        uint64_t row_address =
+-            (uint64_t)target->key.address +
+-            (uint64_t)y * stride * bytes_per_pixel;
+-        uint64_t row_last =
+-            row_address + (uint64_t)stride * bytes_per_pixel - 1u;
+-        if (row_last > UINT32_MAX ||
+-            !sr_inrange((uint32_t)row_address) ||
+-            !sr_inrange((uint32_t)row_last)) {
+-            break;
+-        }
+-        const uint8_t *source =
+-            static_cast<const uint8_t *>(SR_HOST((uint32_t)row_address));
+-        uint32_t *row = s_scaled_color_row;
+-        if (bytes_per_pixel == 4) {
+-            const uint32_t *pixels =
+-                reinterpret_cast<const uint32_t *>(source);
+-            for (uint32_t x = 0; x < stride; x++) {
+-                uint32_t pixel = ged3d12_framebuffer_decode_pixel(
+-                    pixels[x], format);
+-                for (uint32_t sx = 0; sx < s_render_scale; sx++)
+-                    row[x * s_render_scale + sx] = pixel;
+-            }
+-        } else {
+-            const uint16_t *pixels =
+-                reinterpret_cast<const uint16_t *>(source);
+-            for (uint32_t x = 0; x < stride; x++) {
+-                uint32_t pixel = ged3d12_framebuffer_decode_pixel(
+-                    pixels[x], format);
+-                for (uint32_t sx = 0; sx < s_render_scale; sx++)
+-                    row[x * s_render_scale + sx] = pixel;
+-            }
+-        }
+-        for (uint32_t sy = 0; sy < s_render_scale; sy++)
+-            memcpy(
+-                destination +
+-                    (y * s_render_scale + sy) * physical_width,
+-                row, (size_t)row_pitch);
+-    }
+-    upload_film(target, destination, row_pitch);
++    EnlargeJob job = {target, destination, upload_film(target, destination, row_pitch)};
++    mga2_in_bands(enlarge_rows, &job, GE_D3D12_FRAMEBUFFER_TEXTURE_HEIGHT);
+ 
+     ID3D12GraphicsCommandList *command_list = ged3d12_command_list();
+     transition(command_list, target->resource, &target->state,

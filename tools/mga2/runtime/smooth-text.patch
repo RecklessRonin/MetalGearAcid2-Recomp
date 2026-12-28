@@ -1,0 +1,82 @@
+diff --git a/src/rt/graphics_config.c b/src/rt/graphics_config.c
+index dcd052e..8056080 100644
+--- a/src/rt/graphics_config.c
++++ b/src/rt/graphics_config.c
+@@ -121,6 +121,7 @@ void sr_graphics_config_defaults(SrGraphicsConfig *config) {
+     config->hide_buttons = 0u;
+     config->smooth_surfaces = 0u;
+     config->smooth_video = 0u;
++    config->smooth_text = 0u;
+     config->autosave = 1u;
+     for (int i = 0; i < SR_GRAPHICS_PLACES; i++) {
+         config->places[i].x = config->places[i].y = 0;
+@@ -391,6 +392,7 @@ int sr_graphics_config_parse(
+                    text_equal(name, "hide_buttons") ||
+                    text_equal(name, "smooth_surfaces") ||
+                    text_equal(name, "smooth_video") ||
++                   text_equal(name, "smooth_text") ||
+                    text_equal(name, "autosave")) {
+             int parsed = toggle_from_name(value);
+             uint32_t *chosen =
+@@ -401,6 +403,7 @@ int sr_graphics_config_parse(
+                 text_equal(name, "hide_buttons") ? &config->hide_buttons :
+                 text_equal(name, "smooth_surfaces") ? &config->smooth_surfaces :
+                 text_equal(name, "smooth_video") ? &config->smooth_video :
++                text_equal(name, "smooth_text") ? &config->smooth_text :
+                 &config->autosave;
+             if (parsed < 0) {
+                 set_error(
+@@ -409,6 +412,7 @@ int sr_graphics_config_parse(
+                 return 0;
+             }
+             setting = chosen == &config->autosave ? 1u << 31 :
++                      chosen == &config->smooth_text ? 1u << 29 :
+                       512u << (chosen - &config->hide_labels);
+             if (seen & setting) {
+                 set_error(
+@@ -614,7 +618,7 @@ int sr_graphics_config_save(
+         config->hide_status > 1u || config->hide_dial > 1u ||
+         config->hide_buttons > 1u ||
+         config->smooth_surfaces > 1u || config->smooth_video > 1u ||
+-        config->autosave > 1u) {
++        config->smooth_text > 1u || config->autosave > 1u) {
+         set_error(
+             error, error_size, 0,
+             "graphics config contains invalid values", NULL);
+@@ -644,7 +648,7 @@ int sr_graphics_config_save(
+     }
+     ok = fprintf(
+             file,
+-        "# PSP recomp graphics config v11\n"
++        "# PSP recomp graphics config v12\n"
+         "renderer = %s\n"
+         "internal_resolution = %u\n"
+         "texture_scale = %u\n"
+@@ -661,6 +665,7 @@ int sr_graphics_config_save(
+         "hide_buttons = %s\n"
+         "smooth_surfaces = %s\n"
+         "smooth_video = %s\n"
++        "smooth_text = %s\n"
+         "autosave = %s\n",
+         renderer, config->internal_resolution,
+         config->texture_scale, config->d3d12_full_rate,
+@@ -674,6 +679,7 @@ int sr_graphics_config_save(
+         config->hide_buttons ? "on" : "off",
+         config->smooth_surfaces ? "on" : "off",
+         config->smooth_video ? "on" : "off",
++        config->smooth_text ? "on" : "off",
+         config->autosave ? "on" : "off") > 0;
+     for (int i = 0; ok && i < SR_GRAPHICS_PLACES; i++) {
+         const SrGraphicsPlace *place = &config->places[i];
+diff --git a/src/rt/graphics_config.h b/src/rt/graphics_config.h
+index 2ad179e..2a0fd5b 100644
+--- a/src/rt/graphics_config.h
++++ b/src/rt/graphics_config.h
+@@ -56,6 +56,7 @@ typedef struct SrGraphicsConfig {
+     uint32_t hide_buttons;      /* on screen, unless the mouse is in use */
+     uint32_t smooth_surfaces;   /* finer sampling of what is drawn in 3D */
+     uint32_t smooth_video;      /* films enlarged smoothly */
++    uint32_t smooth_text;       /* the edges of large and small letters */
+     uint32_t autosave;          /* keep a save of its own at the safe points */
+     SrGraphicsPlace places[SR_GRAPHICS_PLACES];
+ } SrGraphicsConfig;

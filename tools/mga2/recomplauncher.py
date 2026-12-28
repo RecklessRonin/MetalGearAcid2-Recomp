@@ -6,7 +6,7 @@ play.bat --prepare --game IMAGE [--data DIR]
     toolkit, then build and install the game with install.bat, printing
     "progress <0..1> <text>" lines as it goes.
 play.bat --play --game IMAGE --data DIR [--show-setup] [--fullscreen|--windowed]
-    Start the installed game with its settings, memory stick and logs in DIR.
+    Start the installed game with its settings, saves and logs in DIR.
     The window starts full screen in RecompLauncher's Big Picture mode unless
     --fullscreen or --windowed says otherwise.
 
@@ -45,7 +45,7 @@ PLAY_PATH_UNSUPPORTED = 122
 REQUIREMENTS = (
     "Setting up needs Python 3.11+, Git, CMake 3.25+, Ninja, Visual Studio "
     "2022 Build Tools with clang-cl and a Windows SDK, and the Vulkan SDK: "
-    "https://github.com/Tzeentchnet/MetalGearAcid2-Recomp#requirements"
+    "https://github.com/RecklessRonin/MetalGearAcid2-Recomp/blob/main/docs/BUILDING.md#requirements"
 )
 
 # install.bat's own step lines, and where each one starts on the setup bar.
@@ -389,7 +389,6 @@ def play(args: argparse.Namespace, extra: list[str]) -> int:
     # SR_SETTINGS_DIR also moves where the runtime looks for its own files,
     # so point those back at the installation and keep caches in cache.
     environment["PSP_VFPU_TABLES"] = str(installation / "assets" / "vfpu")
-    environment["SR_FONTDIR"] = str(installation / "font")
     environment["SR_D3D12_PSO_KEYS"] = str(data / "cache" / "pso_keys.bin")
     environment.setdefault("SR_MODULE_LOG", "1")
     if args.window is not None:

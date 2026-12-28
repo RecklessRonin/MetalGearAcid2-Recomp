@@ -1,0 +1,52 @@
+diff --git a/src/rt/recomp.h b/src/rt/recomp.h
+index bc0c890..46a3c01 100644
+--- a/src/rt/recomp.h
++++ b/src/rt/recomp.h
+@@ -361,7 +361,7 @@ void     sched_wait_vblank(void);                   /* block current thread unti
+ int      sched_vbl_paced(void);
+ int      sched_fast_forwarding(void);
+ /* Several times normal speed, without sound, for as long as it is asked for. */
+-void     sched_hurry(int on);
++void     sched_hurry(int on);            /* 1: four times as fast, 2: no limit */
+ int      sched_output_suppressed(void);   /* this picture need not be shown */
+ int      sched_block_on_timeout(uint32_t obj, uint32_t usec);  /* returns 1 if timed out */
+ int      sched_wake(uint32_t obj);                  /* ready all threads blocked on obj; returns how many */
+diff --git a/src/rt/sched.c b/src/rt/sched.c
+index f22d099..40716d7 100644
+--- a/src/rt/sched.c
++++ b/src/rt/sched.c
+@@ -207,6 +207,7 @@ static int s_fast_forwarding;
+ static int s_hurry, s_hurry_asked;
+ static double s_hurry_next;
+ #define HURRY_SPEED 4.0
++#define HURRY_PICTURE 0.5             /* seconds between pictures with no limit on the speed */
+ static uint32_t s_fast_forward_present;
+ static LARGE_INTEGER s_qfreq;
+ static LONGLONG s_qpc0;
+@@ -294,7 +295,7 @@ static void pace_update_mode(void) {
+ }
+ 
+ void sched_hurry(int on) {
+-    s_hurry_asked = on != 0;
++    s_hurry_asked = on;
+ }
+ 
+ int sched_output_suppressed(void) {
+@@ -303,7 +304,7 @@ int sched_output_suppressed(void) {
+     pace_update_mode();
+     if (!s_hurry) return s_fast_forwarding;
+     QueryPerformanceCounter(&now);
+-    if ((double)(now.QuadPart - shown) < (double)s_qfreq.QuadPart * 0.015) return 1;
++    if ((double)(now.QuadPart - shown) < (double)s_qfreq.QuadPart * (s_hurry > 1 ? HURRY_PICTURE : 0.015)) return 1;
+     shown = now.QuadPart;
+     return 0;
+ }
+@@ -365,7 +366,7 @@ static void vblank_pace(void) {
+     pace_update_mode();
+     if (!s_pace_on) {                       /* turbo: virtual frame per vblank */
+         s_vtime_us += 16667;
+-        if (s_hurry) {
++        if (s_hurry == 1) {
+             LARGE_INTEGER tick; QueryPerformanceCounter(&tick);
+             s_hurry_next += (double)s_qfreq.QuadPart / (59.94 * HURRY_SPEED);
+             while ((double)tick.QuadPart < s_hurry_next) QueryPerformanceCounter(&tick);

@@ -1,0 +1,119 @@
+diff --git a/src/rt/ge.c b/src/rt/ge.c
+--- a/src/rt/ge.c
++++ b/src/rt/ge.c
+@@ -4530,6 +4530,84 @@
+     sr_perf_switch(patch_previous);
+ }
+ 
++/* The points of a curved surface depend only on its control points and how finely it is cut.
++ * Scenery sends the same ones for every picture, so the last few thousand surfaces are kept.
++ * A kept one is used only if every control point is the same, bit for bit. */
++#define KEPT_SETS 4096u
++#define KEPT_WAYS 4u
++#define KEPT_BYTES (64u * 1024u * 1024u)
++typedef struct {
++    int points_u, points_v, tess_u, tess_v, types, flags;
++} KeptShape;
++typedef struct {
++    KeptShape shape;
++    uint32_t hash, used, bytes;
++    ModelVtx *data;             /* the control points, then the points */
++} KeptSurface;
++static KeptSurface *s_kept;
++static uint32_t s_kept_bytes, s_kept_clock;
++
++static KeptSurface *kept_set(
++    const KeptShape *shape, const ModelVtx *control, uint32_t *hash_out) {
++    uint64_t hash = UINT64_C(0x9e3779b97f4a7c15) ^ (uint64_t)shape->flags;
++    const unsigned char *from = (const unsigned char *)control;
++    size_t size = (size_t)shape->points_u * (size_t)shape->points_v * sizeof(*control);
++    for (size_t i = 0; i + 8u <= size; i += 8u) {
++        uint64_t word;
++        memcpy(&word, from + i, sizeof(word));
++        hash = (hash ^ word) * UINT64_C(0xff51afd7ed558ccd);
++        hash ^= hash >> 32;
++    }
++    *hash_out = (uint32_t)hash;
++    if (!s_kept) s_kept = (KeptSurface *)calloc(KEPT_SETS * KEPT_WAYS, sizeof(*s_kept));
++    return s_kept ? &s_kept[(*hash_out % KEPT_SETS) * KEPT_WAYS] : NULL;
++}
++
++/* The kept points, or NULL. */
++static const ModelVtx *kept_find(
++    KeptSurface *set, uint32_t hash, const KeptShape *shape, const ModelVtx *control) {
++    size_t count = (size_t)shape->points_u * (size_t)shape->points_v;
++    for (uint32_t i = 0; set && i < KEPT_WAYS; i++) {
++        KeptSurface *k = &set[i];
++        if (k->data && k->hash == hash && !memcmp(&k->shape, shape, sizeof(*shape)) &&
++            !memcmp(k->data, control, count * sizeof(*control))) {
++            k->used = ++s_kept_clock;
++            return k->data + count;
++        }
++    }
++    return NULL;
++}
++
++static void kept_store(
++    KeptSurface *set, uint32_t hash, const KeptShape *shape,
++    const ModelVtx *control, const ModelVtx *points, size_t point_count) {
++    size_t count = (size_t)shape->points_u * (size_t)shape->points_v;
++    size_t bytes = (count + point_count) * sizeof(*control);
++    if (!set || bytes > 256u * 1024u) return;
++    if (s_kept_bytes + bytes > KEPT_BYTES) {
++        for (uint32_t i = 0; i < KEPT_SETS * KEPT_WAYS; i++) free(s_kept[i].data);
++        memset(s_kept, 0, KEPT_SETS * KEPT_WAYS * sizeof(*s_kept));
++        s_kept_bytes = 0;
++    }
++    KeptSurface *k = set;
++    for (uint32_t i = 1; i < KEPT_WAYS; i++)
++        if (set[i].used < k->used) k = &set[i];
++    if (k->bytes != bytes) {
++        free(k->data);
++        s_kept_bytes -= k->bytes;
++        k->bytes = 0;
++        k->data = (ModelVtx *)malloc(bytes);
++        if (!k->data) return;
++        k->bytes = (uint32_t)bytes;
++        s_kept_bytes += k->bytes;
++    }
++    memcpy(k->data, control, count * sizeof(*control));
++    memcpy(k->data + count, points, point_count * sizeof(*points));
++    k->shape = *shape;
++    k->hash = hash;
++    k->used = ++s_kept_clock;
++}
++
+ static void draw_spline(uint32_t op) {
+     int points_u = (int)(op & 0xffu);
+     int points_v = (int)((op >> 8) & 0xffu);
+@@ -4588,6 +4666,22 @@
+           ((ge.tex_map_mode >> 8) & 3u) >= 2u));
+     SrPerfCategory patch_previous =
+         sr_perf_switch(SR_PERF_PATCH_EVAL);
++    static int keep = -1;
++    if (keep < 0) keep = getenv("SR_GE_KEEP_SURFACES_OFF") ? 0 : 1;
++    KeptShape shape = {
++        points_u, points_v, tess_u, tess_v, type_u | type_v << 2,
++        (vf.tc_off >= 0) | needs_normal << 1 |
++            (int)((ge.patch_facing ^ (uint32_t)(ge.reverse_normal != 0)) != 0) << 2};
++    uint32_t hash = 0;
++    KeptSurface *set = keep ? kept_set(&shape, control, &hash) : NULL;
++    const ModelVtx *kept = kept_find(set, hash, &shape, control);
++    if (kept) {
++        log_spline_vertices(kept, width, height);
++        sr_perf_switch(SR_PERF_PATCH_DRAW);
++        draw_patch_grid(kept, width, height, &vf);
++        sr_perf_switch(patch_previous);
++        return;
++    }
+ #if SR_GE_PATCH_SIMD_SUPPORTED
+     if (patch_spline_simd_enabled()) {
+         int flip_normal =
+@@ -4624,6 +4718,7 @@
+             }
+         }
+     }
++    kept_store(set, hash, &shape, control, vertices, (size_t)width * (size_t)height);
+     log_spline_vertices(vertices, width, height);
+     sr_perf_switch(SR_PERF_PATCH_DRAW);
+     draw_patch_grid(vertices, width, height, &vf);

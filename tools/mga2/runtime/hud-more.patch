@@ -1,0 +1,109 @@
+diff --git a/src/rt/graphics_config.c b/src/rt/graphics_config.c
+index 6035094..9d3bef1 100644
+--- a/src/rt/graphics_config.c
++++ b/src/rt/graphics_config.c
+@@ -99,6 +99,9 @@ void sr_graphics_config_defaults(SrGraphicsConfig *config) {
+     config->fullscreen = 0u;
+     config->hide_labels = 0u;
+     config->hide_alert = 0u;
++    config->hide_status = 0u;
++    config->hide_dial = 0u;
++    config->hide_buttons = 0u;
+ }
+ 
+ const char *sr_graphics_renderer_name(int renderer) {
+@@ -358,16 +361,24 @@ int sr_graphics_config_parse(
+             seen |= setting;
+             config->fullscreen = (uint32_t)parsed;
+         } else if (text_equal(name, "hide_labels") ||
+-                   text_equal(name, "hide_alert")) {
++                   text_equal(name, "hide_alert") ||
++                   text_equal(name, "hide_status") ||
++                   text_equal(name, "hide_dial") ||
++                   text_equal(name, "hide_buttons")) {
+             int parsed = toggle_from_name(value);
+-            int labels = text_equal(name, "hide_labels");
++            uint32_t *hidden =
++                text_equal(name, "hide_labels") ? &config->hide_labels :
++                text_equal(name, "hide_alert") ? &config->hide_alert :
++                text_equal(name, "hide_status") ? &config->hide_status :
++                text_equal(name, "hide_dial") ? &config->hide_dial :
++                &config->hide_buttons;
+             if (parsed < 0) {
+                 set_error(
+                     error, error_size, line_number,
+                     "expected off or on", value);
+                 return 0;
+             }
+-            setting = labels ? 512u : 1024u;
++            setting = 512u << (hidden - &config->hide_labels);
+             if (seen & setting) {
+                 set_error(
+                     error, error_size, line_number,
+@@ -375,8 +386,7 @@ int sr_graphics_config_parse(
+                 return 0;
+             }
+             seen |= setting;
+-            if (labels) config->hide_labels = (uint32_t)parsed;
+-            else config->hide_alert = (uint32_t)parsed;
++            *hidden = (uint32_t)parsed;
+         } else {
+             set_error(
+                 error, error_size, line_number,
+@@ -545,7 +555,9 @@ int sr_graphics_config_save(
+         config->d3d12_full_rate > 1u ||
+         config->skip_startup > 1u ||
+         config->volume > 100u || config->fullscreen > 1u ||
+-        config->hide_labels > 1u || config->hide_alert > 1u) {
++        config->hide_labels > 1u || config->hide_alert > 1u ||
++        config->hide_status > 1u || config->hide_dial > 1u ||
++        config->hide_buttons > 1u) {
+         set_error(
+             error, error_size, 0,
+             "graphics config contains invalid values", NULL);
+@@ -568,7 +580,7 @@ int sr_graphics_config_save(
+     }
+     ok = fprintf(
+             file,
+-        "# PSP recomp graphics config v7\n"
++        "# PSP recomp graphics config v8\n"
+         "renderer = %s\n"
+         "internal_resolution = %u\n"
+         "texture_scale = %u\n"
+@@ -579,14 +591,20 @@ int sr_graphics_config_save(
+         "volume = %u\n"
+         "fullscreen = %s\n"
+         "hide_labels = %s\n"
+-        "hide_alert = %s\n",
++        "hide_alert = %s\n"
++        "hide_status = %s\n"
++        "hide_dial = %s\n"
++        "hide_buttons = %s\n",
+         renderer, config->internal_resolution,
+         config->texture_scale, config->d3d12_full_rate,
+         anti_aliasing, config->skip_startup ? "on" : "off",
+         outlines, config->volume,
+         config->fullscreen ? "on" : "off",
+         config->hide_labels ? "on" : "off",
+-        config->hide_alert ? "on" : "off") > 0 &&
++        config->hide_alert ? "on" : "off",
++        config->hide_status ? "on" : "off",
++        config->hide_dial ? "on" : "off",
++        config->hide_buttons ? "on" : "off") > 0 &&
+          fflush(file) == 0 &&
+          _commit(_fileno(file)) == 0;
+     if (fclose(file) != 0) ok = 0;
+diff --git a/src/rt/graphics_config.h b/src/rt/graphics_config.h
+index a117487..3eb0115 100644
+--- a/src/rt/graphics_config.h
++++ b/src/rt/graphics_config.h
+@@ -43,6 +43,9 @@ typedef struct SrGraphicsConfig {
+     uint32_t fullscreen;        /* start full screen */
+     uint32_t hide_labels;       /* beside the characters */
+     uint32_t hide_alert;        /* the alert meter */
++    uint32_t hide_status;       /* the panel at the top left */
++    uint32_t hide_dial;         /* the camera's, at the bottom left */
++    uint32_t hide_buttons;      /* on screen, unless the mouse is in use */
+ } SrGraphicsConfig;
+ 
+ void sr_graphics_config_defaults(SrGraphicsConfig *config);

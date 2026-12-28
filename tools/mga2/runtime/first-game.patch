@@ -1,0 +1,44 @@
+diff --git a/src/rt/savedata.c b/src/rt/savedata.c
+index 7ca2ab3..715ed12 100644
+--- a/src/rt/savedata.c
++++ b/src/rt/savedata.c
+@@ -420,6 +420,19 @@ static void load_filedata(const char *dir, const char *name, uint32_t fd) {
+     MEM_W32(fd + 8, (uint32_t)rd);
+ }
+ 
++/* A game can define SR_SAVE_GIVEN: fills the buffer for a save that needs no file. Returns its
++ * size, or 0 for any other. */
++#ifdef SR_SAVE_GIVEN
++uint32_t SR_SAVE_GIVEN(const char *game, uint8_t *data, uint32_t size);
++static uint32_t given_save(uint32_t param, const char *game) {
++    uint32_t at = MEM_R32(param + SDP_dataBuf), size = MEM_R32(param + SDP_dataBufSize);
++    if (!at || !size) return 0;
++    size = SR_SAVE_GIVEN(game, (uint8_t *)SR_HOST(at), size);
++    if (size) MEM_W32(param + SDP_dataSize, size);
++    return size;
++}
++#endif
++
+ static uint32_t do_load(
+     uint32_t param, const char *game, const char *save, int secure) {
+     char dir[MAX_PATH], fileName[16], path[MAX_PATH];
+@@ -840,6 +853,9 @@ int sr_savedata_pick(uint32_t param) {
+     if (mode != SD_LISTLOAD && mode != SD_LISTSAVE && mode != SD_LISTDELETE &&
+         mode != SD_LISTALLDELETE) return 0;
+     rd_cstr(param + SDP_gameName, game, 14);
++#ifdef SR_SAVE_GIVEN
++    if (mode == SD_LISTLOAD && SR_SAVE_GIVEN(game, NULL, 0)) return 0;
++#endif
+     if (mode == SD_LISTALLDELETE) {     /* the console offers every game's saves; we, only ours */
+         char pattern[MAX_PATH];
+         WIN32_FIND_DATAA found;
+@@ -979,6 +995,9 @@ uint32_t sr_savedata_execute(uint32_t param) {
+             return r;
+         }
+         case SD_AUTOLOAD: case SD_LOAD: case SD_LISTLOAD:
++#ifdef SR_SAVE_GIVEN
++            if (given_save(param, game)) return 0;
++#endif
+             return do_load(param, game, save, 1);
+         case SD_READDATASECURE: {
+             uint32_t r = do_load(param, game, save, 1);

@@ -74,7 +74,7 @@ exit /b 1
 if not defined SR_MEMSTICK set "SR_MEMSTICK=%DEFAULT_MEMSTICK%"
 if not exist "%SR_MEMSTICK%" mkdir "%SR_MEMSTICK%"
 if not errorlevel 1 goto :memstick_ready
-echo ERROR: Could not create the memory-stick directory:
+echo ERROR: Could not create the save folder:
 echo   %SR_MEMSTICK%
 exit /b 1
 

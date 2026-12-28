@@ -1,0 +1,158 @@
+diff --git a/src/rt/gui.c b/src/rt/gui.c
+index eb95c29..5cc94d9 100644
+--- a/src/rt/gui.c
++++ b/src/rt/gui.c
+@@ -8,6 +8,7 @@
+ #include "graphics_settings.h"
+ #include "input_config.h"
+ #include "mouse_input.h"
++#include "pointer_shape.h"
+ #include "input_settings.h"
+ #include "fps_counter.h"
+ #ifdef SR_SDL3VK
+@@ -318,6 +319,36 @@ static void win_typed(HWND h, UINT m, WPARAM w, LPARAM l) {
+     CloseClipboard();
+ }
+ 
++/* The pointer as the game would have it, for a window this high. */
++static void win_pointer_shape(HWND window, int height) {
++    static HCURSOR cursor;
++    static int shown;
++    int size = sr_pointer_size(height);
++    if (height <= 0 || size == shown) return;
++    shown = size;
++    BITMAPINFO info = {0};
++    info.bmiHeader.biSize = sizeof(info.bmiHeader);
++    info.bmiHeader.biWidth = size;
++    info.bmiHeader.biHeight = -size;
++    info.bmiHeader.biPlanes = 1;
++    info.bmiHeader.biBitCount = 32;
++    uint32_t *pixels = NULL;
++    ICONINFO icon = {FALSE, SR_POINTER_TIP(size), SR_POINTER_TIP(size), NULL, NULL};
++    icon.hbmColor = CreateDIBSection(NULL, &info, DIB_RGB_COLORS, (void **)&pixels, NULL, 0);
++    icon.hbmMask = CreateBitmap(size, size, 1, 1, NULL);
++    HCURSOR made = NULL;
++    if (icon.hbmColor && icon.hbmMask) {
++        sr_pointer_draw(pixels, size);
++        made = CreateIconIndirect(&icon);
++    }
++    if (icon.hbmColor) DeleteObject(icon.hbmColor);
++    if (icon.hbmMask) DeleteObject(icon.hbmMask);
++    if (!made) return;
++    SetClassLongPtrA(window, GCLP_HCURSOR, (LONG_PTR)made);
++    if (cursor) DestroyCursor(cursor);
++    cursor = made;
++}
++
+ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
+     if (m == WM_CLOSE || m == WM_DESTROY) { PostQuitMessage(0); return 0; }
+     if (m == WM_KEYDOWN && w == VK_ESCAPE && !(l & 0x40000000) && !sr_input_typing()) { sr_input_escape(); return 0; }
+@@ -332,6 +363,9 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
+     case WM_KILLFOCUS:
+         sr_mouse_reset(&s_mouse);
+         break;
++    case WM_SIZE:
++        win_pointer_shape(h, HIWORD(l));
++        break;
+     case WM_MOUSEMOVE:
+         win_mouse_pointer(h, l);
+         return 0;
+diff --git a/src/rt/input_sdl.h b/src/rt/input_sdl.h
+index cf12076..47b7e38 100644
+--- a/src/rt/input_sdl.h
++++ b/src/rt/input_sdl.h
+@@ -4,6 +4,7 @@
+ #include "graphics_config.h"
+ #include "input_config.h"
+ #include "mouse_input.h"
++#include "pointer_shape.h"
+ 
+ #include <SDL3/SDL.h>
+ 
+@@ -146,7 +147,31 @@ static inline int sr_sdl_pad_style(SDL_Gamepad *pad) {
+ /* Show the pointer while the mouse is in use, and hide it soon after. */
+ #define SR_SDL_POINTER_IDLE_MS 3000
+ 
++/* The pointer as the game would have it, at the size of the window the mouse is over. */
++static inline void sr_sdl_pointer_shape(void) {
++    static SDL_Cursor *cursor;
++    static int shown;
++    static uint32_t pixels[SR_POINTER_MAX * SR_POINTER_MAX];
++    SDL_Window *window = SDL_GetMouseFocus();
++    int width = 0, height = 0;
++    if (!window || !SDL_GetWindowSizeInPixels(window, &width, &height) || height <= 0) return;
++    int size = sr_pointer_size(height);
++    if (size == shown) return;
++    shown = size;                   /* one try for each size: the system's own will do */
++    sr_pointer_draw(pixels, size);
++    SDL_Surface *surface =
++        SDL_CreateSurfaceFrom(size, size, SDL_PIXELFORMAT_ARGB8888, pixels, size * 4);
++    SDL_Cursor *made = surface ? SDL_CreateColorCursor(
++        surface, SR_POINTER_TIP(size), SR_POINTER_TIP(size)) : NULL;
++    SDL_DestroySurface(surface);
++    if (!made) return;
++    SDL_SetCursor(made);
++    if (cursor) SDL_DestroyCursor(cursor);
++    cursor = made;
++}
++
+ static inline void sr_sdl_pointer_update(SrSdlPads *pads) {
++    sr_sdl_pointer_shape();
+     int hidden = SDL_GetTicks() - pads->pointer_used > SR_SDL_POINTER_IDLE_MS ||
+                  sr_input_active_device(NULL) != SR_DEVICE_MOUSE;
+     if (hidden == pads->pointer_hidden) return;
+diff --git a/src/rt/pointer_shape.h b/src/rt/pointer_shape.h
+new file mode 100644
+index 0000000..d2f69ea
+--- /dev/null
++++ b/src/rt/pointer_shape.h
+@@ -0,0 +1,49 @@
++#ifndef SR_POINTER_SHAPE_H
++#define SR_POINTER_SHAPE_H
++
++/* The mouse pointer over the game: an arrow in the yellow and black of its menus, as large on a
++ * small screen as on a big one. The system draws it, so it never lags behind the hand. */
++
++#include <math.h>
++#include <stdint.h>
++
++#define SR_POINTER_MAX 128
++#define SR_POINTER_TIP(size) ((size) / 16)      /* its hot spot, from the left and from the top */
++
++/* For a picture this many pixels high. */
++static inline int sr_pointer_size(int height) {
++    int size = (height / 30 + 4) / 8 * 8;
++    return size < 24 ? 24 : size > SR_POINTER_MAX ? SR_POINTER_MAX : size;
++}
++
++/* Alpha, red, green, blue from the top bit down; size x size. */
++static inline void sr_pointer_draw(uint32_t *pixels, int size) {
++    static const float corner[7][2] = {     /* in 32nds of its size */
++        {2, 2}, {2, 24.5f}, {7.5f, 19.5f}, {11.5f, 28.5f}, {15.5f, 26.7f}, {11.6f, 18}, {19, 18}};
++    const float outline = 1.8f;
++    for (int i = 0; i < size * size; i++) {
++        int filled = 0, edge = 0;
++        for (int sample = 0; sample < 16; sample++) {
++            float x = ((float)(i % size) + ((float)(sample % 4) + 0.5f) / 4) * 32 / (float)size;
++            float y = ((float)(i / size) + ((float)(sample / 4) + 0.5f) / 4) * 32 / (float)size;
++            float nearest = 1e9f;
++            int inside = 0;
++            for (int a = 0, b = 6; a < 7; b = a++) {
++                float ax = corner[a][0], ay = corner[a][1], bx = corner[b][0], by = corner[b][1];
++                float dx = bx - ax, dy = by - ay;
++                float along = ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy);
++                along = along < 0 ? 0 : along > 1 ? 1 : along;
++                float ex = x - ax - along * dx, ey = y - ay - along * dy;
++                if (ex * ex + ey * ey < nearest) nearest = ex * ex + ey * ey;
++                if ((ay > y) != (by > y) && x < ax + (y - ay) / dy * dx) inside = !inside;
++            }
++            if (inside) filled++;
++            else if (nearest < outline * outline) edge++;
++        }
++        uint32_t alpha = (uint32_t)(filled + edge) * 255u / 16u;
++        uint32_t light = filled + edge ? (uint32_t)filled * 255u / (uint32_t)(filled + edge) : 0;
++        pixels[i] = alpha << 24 | light << 16 | (light * 247u / 255u) << 8;
++    }
++}
++
++#endif

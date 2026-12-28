@@ -1,0 +1,25 @@
+diff --git a/src/rt/recomp.h b/src/rt/recomp.h
+index bdbcbef..7519a3b 100644
+--- a/src/rt/recomp.h
++++ b/src/rt/recomp.h
+@@ -361,7 +361,7 @@ void     sched_wait_vblank(void);                   /* block current thread unti
+ int      sched_vbl_paced(void);
+ int      sched_fast_forwarding(void);
+ /* Several times normal speed, without sound, for as long as it is asked for. */
+-void     sched_hurry(int on);            /* 1: four times as fast, 2: no limit */
++void     sched_hurry(int on);            /* 1: four times as fast, 2: no limit, 3: nor any picture */
+ int      sched_output_suppressed(void);   /* this picture need not be shown */
+ int      sched_block_on_timeout(uint32_t obj, uint32_t usec);  /* returns 1 if timed out */
+ int      sched_wake(uint32_t obj);                  /* ready all threads blocked on obj; returns how many */
+diff --git a/src/rt/sched.c b/src/rt/sched.c
+index e5ca18b..9a82f13 100644
+--- a/src/rt/sched.c
++++ b/src/rt/sched.c
+@@ -321,6 +321,7 @@ int sched_output_suppressed(void) {
+     LARGE_INTEGER now;
+     pace_update_mode();
+     if (!s_hurry) return s_fast_forwarding;
++    if (s_hurry > 2) return 1;
+     QueryPerformanceCounter(&now);
+     if ((double)(now.QuadPart - shown) < (double)s_qfreq.QuadPart * (s_hurry > 1 ? HURRY_PICTURE : 0.015)) return 1;
+     shown = now.QuadPart;

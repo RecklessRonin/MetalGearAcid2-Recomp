@@ -16,6 +16,9 @@ int g_sr_gpu_vram_write_watch;
 void sr_gpu_vram_read(uint32_t, uint32_t) {}
 void sr_gpu_vram_dirty(uint32_t, uint32_t) {}
 void sr_gpu_vram_prepare_write(uint32_t, uint32_t) {}
+void ge_decode_tex_rgba(uint32_t *out) {
+    for (uint32_t i = 0; i < 32u * 16u; i++) out[i] = 0x40000000u | i;
+}
 }
 
 static void require(bool condition, const char *message) {
@@ -43,16 +46,97 @@ static void select_palette(
     memcpy(state->clutram, SR_HOST(palette), palette_bytes);
 }
 
+/* A picture of 32 by 12 in a 32 by 16 texture, with the game's own record of its size. */
+static int test_textures(const char *path) {
+    const bool replaced = path != nullptr;
+    const uint32_t record = 0x08900000u, palette = 0x08901000u, texture = 0x08902000u;
+    uint8_t *memory = (uint8_t *)calloc(1, 0x05000000u);
+    require(memory != nullptr, "allocate guest memory");
+    g_mem = memory + 0x04000000u;
+    write32(SR_HOST(record), 0x400c5000u | 32u);
+    write32(SR_HOST(record + 4u), 0x00020005u);
+    write32(SR_HOST(record + 8u), texture);
+    write32(SR_HOST(record + 12u), palette);
+    for (uint32_t i = 0; i < 32u * 12u; i++) SR_HOST(texture)[i] = (uint8_t)(i % 100u);
+    GeState state = {};
+    state.tex_enable = state.tex_swizzle = 1;
+    state.tex_addr = texture;
+    state.tex_bufw = 32;
+    state.tex_fmt = 5;
+    state.tex_w = 32;
+    state.tex_h = 16;
+    state.clut_addr = palette;
+    state.clut_fmt = 0xff03;
+    for (uint32_t i = 0; i < 256u; i++) write32(state.clutram + i * 4u, i * 0x010203u);
+    uint32_t used[256], drawn[2] = {1u, 2u};
+    for (uint32_t i = 0; i < 256u; i++) used[i] = i * 0x010203u;
+    sr_mga2_card_mod_leave_out(sr_mga2_texture_hash(32u, 16u, 12u, 32u, 5u, 1, SR_HOST(texture),
+                                                    32u * 12u, used));
+    const SrMGA2CardMod *blank = sr_mga2_card_mod_find(&state);
+    require(blank != nullptr, "leave a picture out, unless a pack has one for it");
+    if (!replaced)
+        require(sr_mga2_card_mod_sample(blank, 3u, 3u, drawn) && !drawn[0] &&
+                sr_mga2_card_mod_scale(blank) == 1u &&
+                sr_mga2_card_mod_compose(blank, used, 2u, 1u, 1u, 0u, 2u, 1u, drawn) &&
+                !drawn[0] && !drawn[1], "nothing to see");
+    sr_mga2_card_mod_leave_out(0u);
+    sr_mga2_card_mods_reload();
+    const SrMGA2CardMod *mod = sr_mga2_card_mod_find(&state);
+    require((mod != nullptr) == replaced, "replace only what has a picture");
+    if (replaced) {
+        uint32_t rgba;
+        require(sr_mga2_card_mod_scale(mod) == 2u, "read the scale");
+        require(sr_mga2_card_mod_max_pixels(1u) == 2048u * 2048u, "room for the largest");
+        require(sr_mga2_card_mod_sample(mod, 31u, 11u, &rgba) && rgba == 0x80030201u, "pixels");
+        require(!sr_mga2_card_mod_sample(mod, 0u, 12u, &rgba), "end where the picture ends");
+        SR_HOST(texture)[32u * 12u] = 9;
+        require(sr_mga2_card_mod_find(&state) == mod, "ignore what follows in memory");
+        write32(state.clutram + 200u * 4u, 1u);
+        require(sr_mga2_card_mod_find(&state) == mod, "ignore colors that are not used");
+        state.tex_addr = 0x04100000u;
+        memcpy(SR_HOST(state.tex_addr), SR_HOST(texture), 32u * 16u);
+        require(sr_mga2_card_mod_find(&state) == mod, "follow it to video memory");
+        state.tex_addr = 0x041ffff0u;
+        require(!sr_mga2_card_mod_find(&state), "stay inside memory");
+        state.tex_addr = texture;
+        write32(state.clutram + 50u * 4u, 1u);
+        require(!sr_mga2_card_mod_find(&state), "tell colors apart");
+        write32(state.clutram + 50u * 4u, 50u * 0x010203u);
+        SR_HOST(texture)[0] ^= 1u;
+        require(!sr_mga2_card_mod_find(&state), "tell pixels apart");
+
+        /* Taken away, and then put back, while the game runs. */
+        SR_HOST(texture)[0] ^= 1u;
+        require(sr_mga2_card_mod_find(&state) == mod, "back to the picture");
+        require(sr_mga2_card_mods_count() == 1, "one picture");
+        char aside[1024];
+        snprintf(aside, sizeof(aside), "%s.off", path);
+        require(rename(path, aside) == 0, "take the picture away");
+        require(sr_mga2_card_mods_reload() == 0, "see that it is gone");
+        require(!sr_mga2_card_mod_find(&state), "show the original");
+        require(rename(aside, path) == 0, "put the picture back");
+        require(sr_mga2_card_mods_reload() == 1, "see that it is back");
+        const SrMGA2CardMod *again = sr_mga2_card_mod_find(&state);
+        require(again && again != mod, "an address of its own, for the renderers");
+    }
+    sr_mga2_card_mod_shutdown();
+    free(memory);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     require(argc >= 3, "expected mode and settings directory");
     require(_putenv_s("SR_SETTINGS_DIR", argv[2]) == 0, "set settings directory");
     if (strcmp(argv[1], "empty") == 0) {
-        require(sr_mga2_card_mod_max_pixels(1u) == 0u, "expected no replacements");
+        require(sr_mga2_card_mod_max_pixels(1u) == 2048u * 2048u, "room for later additions");
+        require(sr_mga2_card_mods_count() == 0, "expected no replacements");
         sr_mga2_card_mod_shutdown();
         return 0;
     }
+    if (strcmp(argv[1], "textures") == 0) return test_textures(argc == 4 ? argv[3] : nullptr);
     if (strcmp(argv[1], "limits") == 0) {
-        require(sr_mga2_card_mod_max_pixels(1u) == 8192u, "accept 8x replacements");
+        sr_mga2_card_mod_max_pixels(1u);
+        require(sr_mga2_card_mods_count() == 1, "accept 8x replacements");
         sr_mga2_card_mod_shutdown();
         return 0;
     }
@@ -89,8 +173,6 @@ int main(int argc, char **argv) {
     const SrMGA2CardMod *first = sr_mga2_card_mod_find(&state);
     require(first != nullptr, "match first resource");
     require(sr_mga2_card_mod_scale(first) == 2u, "read high-resolution scale");
-    require(sr_mga2_card_mod_max_pixels(1u) == 512u, "size transfer for card scale");
-    require(sr_mga2_card_mod_max_pixels(3u) == 2304u, "respect global texture scale");
     uint32_t rgba = 0;
     require(sr_mga2_card_mod_sample(first, 0u, 0u, &rgba) &&
             rgba == 0xa0192313u, "downsample RGBA for software rendering");

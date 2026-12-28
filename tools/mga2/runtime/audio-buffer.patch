@@ -1,0 +1,169 @@
+diff --git a/src/rt/audio.h b/src/rt/audio.h
+index c30d544..5ca6f63 100644
+--- a/src/rt/audio.h
++++ b/src/rt/audio.h
+@@ -14,6 +14,7 @@ void sr_audio_push(
+     int volume_left, int volume_right);
+ int sr_audio_queued(int channel);
+ int sr_audio_device_latency_frames(void);
++int sr_audio_extra_lead(int block_frames);
+ const char *sr_audio_backend_name(void);
+ 
+ #ifdef __cplusplus
+diff --git a/src/rt/audio_mixer.c b/src/rt/audio_mixer.c
+index eedd115..537ca80 100644
+--- a/src/rt/audio_mixer.c
++++ b/src/rt/audio_mixer.c
+@@ -15,6 +15,16 @@ void sr_audio_mixer_init(SrAudioMixer *mixer) {
+     memset(mixer, 0, sizeof(*mixer));
+ }
+ 
++static int stream_was_playing(const SrAudioMixer *mixer) {
++    for (int channel = 0; channel < SR_AUDIO_CHANNELS; channel++) {
++        if (mixer->channel_started[channel] &&
++            mixer->channel_block[channel] >= SR_AUDIO_STREAM_BLOCK &&
++            mixer->submit - mixer->channel_write[channel] < SR_AUDIO_DRY_WINDOW)
++            return 1;
++    }
++    return 0;
++}
++
+ int sr_audio_mixer_push(
+     SrAudioMixer *mixer, int channel, const int16_t *stereo,
+     int frames, int volume_left, int volume_right) {
+@@ -23,6 +33,13 @@ int sr_audio_mixer_push(
+     if (channel >= SR_AUDIO_CHANNELS) channel = SR_AUDIO_CHANNELS - 1;
+ 
+     uint64_t write = mixer->channel_write[channel];
++    if (mixer->submit && sr_audio_mixer_available(mixer) == 0 &&
++        stream_was_playing(mixer)) {
++        mixer->stats.ran_dry++;
++        if (mixer->extra_lead < SR_AUDIO_LEAD_MAX)
++            mixer->extra_lead += SR_AUDIO_LEAD_STEP;
++    }
++    mixer->channel_block[channel] = frames;
+     if (write < mixer->submit) {
+         if (mixer->channel_started[channel])
+             mixer->stats.resynced_frames += mixer->submit - write;
+@@ -87,6 +104,10 @@ int sr_audio_mixer_queued(const SrAudioMixer *mixer, int channel) {
+     return queued > INT_MAX ? INT_MAX : (int)queued;
+ }
+ 
++int sr_audio_mixer_extra_lead(const SrAudioMixer *mixer, int block_frames) {
++    return block_frames >= SR_AUDIO_STREAM_BLOCK ? mixer->extra_lead : 0;
++}
++
+ int sr_audio_mixer_available(const SrAudioMixer *mixer) {
+     uint64_t end = mixer->submit;
+     for (int channel = 0; channel < SR_AUDIO_CHANNELS; channel++) {
+diff --git a/src/rt/audio_mixer.h b/src/rt/audio_mixer.h
+index 6fb7cee..c603621 100644
+--- a/src/rt/audio_mixer.h
++++ b/src/rt/audio_mixer.h
+@@ -10,6 +10,16 @@ extern "C" {
+ #define SR_AUDIO_CHANNELS 9
+ #define SR_AUDIO_RING_FRAMES (1u << 16)
+ 
++/* The game thread also waits for the GPU, so a busy PC can hold up audio for longer than the
++ * usual queue lasts. Channels fed in large blocks carry music and other streams, where a longer
++ * queue is not noticeable. When every channel has run dry while one was playing, keep more of
++ * the streams queued from then on. A single channel running dry is only a sound ending.
++ * Short-block channels carry sound effects and keep their normal latency. */
++#define SR_AUDIO_STREAM_BLOCK 1024
++#define SR_AUDIO_LEAD_STEP 4096
++#define SR_AUDIO_LEAD_MAX 12288
++#define SR_AUDIO_DRY_WINDOW 22050       /* a longer pause is a new sound, not a dropout */
++
+ typedef struct SrAudioMixerStats {
+     uint64_t pushed_frames;
+     uint64_t dropped_frames;
+@@ -18,6 +28,7 @@ typedef struct SrAudioMixerStats {
+     uint64_t completed_frames;
+     uint64_t silent_blocks;
+     uint64_t max_queued_frames;
++    uint64_t ran_dry;
+ } SrAudioMixerStats;
+ 
+ typedef struct SrAudioMixer {
+@@ -27,6 +38,8 @@ typedef struct SrAudioMixer {
+     uint8_t channel_started[SR_AUDIO_CHANNELS];
+     uint64_t submit;
+     uint64_t play;
++    int channel_block[SR_AUDIO_CHANNELS];
++    int extra_lead;
+     SrAudioMixerStats stats;
+ } SrAudioMixer;
+ 
+@@ -38,6 +51,8 @@ void sr_audio_mixer_render(
+     SrAudioMixer *mixer, int16_t *stereo, int frames);
+ void sr_audio_mixer_complete(SrAudioMixer *mixer, int frames);
+ int sr_audio_mixer_queued(const SrAudioMixer *mixer, int channel);
++/* Frames to keep queued beyond the normal target for a channel fed in blocks of this size. */
++int sr_audio_mixer_extra_lead(const SrAudioMixer *mixer, int block_frames);
+ int sr_audio_mixer_available(const SrAudioMixer *mixer);
+ const SrAudioMixerStats *sr_audio_mixer_stats(const SrAudioMixer *mixer);
+ 
+diff --git a/src/rt/audio_xaudio2.cpp b/src/rt/audio_xaudio2.cpp
+index c1d701f..0754f91 100644
+--- a/src/rt/audio_xaudio2.cpp
++++ b/src/rt/audio_xaudio2.cpp
+@@ -78,6 +78,8 @@ public:
+ 
+ static VoiceCallback s_callback;
+ 
++extern "C" int sr_audio_extra_lead(int block_frames);
++
+ static int submit_block(int guest_audio) {
+     int index = s_next_block;
+     if (guest_audio) {
+@@ -221,7 +223,7 @@ static void log_progress(void) {
+         "clock_drift=%.2f ms max_guest_queue=%llu dropped=%llu "
+         "resynced=%llu silent_blocks=%llu underruns=%llu "
+         "padding_blocks=%llu padding_transitions=%llu "
+-        "real_buffers=%ld\n",
++        "real_buffers=%ld ran_dry=%llu extra_lead=%d\n",
+         (unsigned long long)stats.completed_frames,
+         state.BuffersQueued,
+         state.BuffersQueued * BLOCK_FRAMES,
+@@ -235,10 +237,13 @@ static void log_progress(void) {
+         (unsigned long long)s_padding_blocks,
+         (unsigned long long)s_padding_transitions,
+         (long)InterlockedCompareExchange(
+-            &s_real_device_buffers, 0, 0));
++            &s_real_device_buffers, 0, 0),
++        (unsigned long long)stats.ran_dry, sr_audio_extra_lead(SR_AUDIO_STREAM_BLOCK));
+ }
+ 
+ static DWORD WINAPI feeder(void *) {
++    /* Mostly asleep, but late work here is an audible gap. */
++    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+     while (InterlockedCompareExchange(&s_run, 1, 1)) {
+         fill_device_queue();
+         log_progress();
+@@ -371,6 +376,14 @@ extern "C" int sr_audio_queued(int channel) {
+     return queued;
+ }
+ 
++extern "C" int sr_audio_extra_lead(int block_frames) {
++    if (!s_ok) return 0;
++    EnterCriticalSection(&s_lock);
++    int lead = sr_audio_mixer_extra_lead(&s_mixer, block_frames);
++    LeaveCriticalSection(&s_lock);
++    return lead;
++}
++
+ extern "C" int sr_audio_device_latency_frames(void) {
+     if (sched_fast_forwarding()) return -1;
+     if (!s_ok || !s_source) return -1;
+diff --git a/src/rt/hle.c b/src/rt/hle.c
+index d7437d5..d6ccbd0 100644
+--- a/src/rt/hle.c
++++ b/src/rt/hle.c
+@@ -2772,6 +2772,7 @@ static uint32_t audio_output(CpuState *s, uint32_t ch, uint32_t buf, int voll, i
+     int device_target = sr_audio_device_latency_frames() * 2;
+     if (device_target > queue_target)
+         queue_target = device_target;
++    queue_target += sr_audio_extra_lead((int)n);
+     while ((q = sr_audio_queued((int)ch)) > queue_target)
+         sched_delay_current(
+             (uint32_t)(q - queue_target) * 1000000u / 44100u);

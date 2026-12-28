@@ -1,0 +1,193 @@
+diff --git a/src/rt/graphics_config.c b/src/rt/graphics_config.c
+index 987f31d..351023a 100644
+--- a/src/rt/graphics_config.c
++++ b/src/rt/graphics_config.c
+@@ -100,5 +100,6 @@ static const struct { const char *name; size_t at; uint32_t standard; } s_switch
+     {"calm_flashing", offsetof(SrGraphicsConfig, calm_flashing), 1},
+     {"dark_letters", offsetof(SrGraphicsConfig, dark_letters), 1},
++    {"remember_action", offsetof(SrGraphicsConfig, remember_action), 1},
+ };
+ #define SWITCHES (int)(sizeof(s_switches) / sizeof(s_switches[0]))
+ 
+diff --git a/src/rt/graphics_config.h b/src/rt/graphics_config.h
+index ae04c0a..4e43cfd 100644
+--- a/src/rt/graphics_config.h
++++ b/src/rt/graphics_config.h
+@@ -65,5 +65,6 @@ typedef struct SrGraphicsConfig {
+     uint32_t calm_flashing;     /* what blinks to be noticed does so slowly */
+     uint32_t dark_letters;        /* smoother letters have a thin dark edge, not a grey one */
++    uint32_t remember_action;     /* on the map: go on crawling or standing until told otherwise */
+ } SrGraphicsConfig;
+ 
+ void sr_graphics_config_defaults(SrGraphicsConfig *config);
+diff --git a/src/rt/input_config.c b/src/rt/input_config.c
+index 0835e42..9b063b0 100644
+--- a/src/rt/input_config.c
++++ b/src/rt/input_config.c
+@@ -171,7 +171,7 @@ static const NameValue s_mouse_names[] = {
+ /* v5 marks a file written with the menu mouse layout, so that a later choice to go back to the
+  * old mouse buttons is kept. */
+ #if SR_MENU_MOUSE_DEFAULTS
+-#define INPUT_CONFIG_HEADER "# KZL input config v5"
++#define INPUT_CONFIG_HEADER "# KZL input config v6"
+ #else
+ #define INPUT_CONFIG_HEADER "# KZL input config v4"
+ #endif
+@@ -257,6 +257,7 @@ static void shooter_keyboard_defaults(SrInputConfig *config) {
+     binding_set(&config->keyboard[SR_INPUT_START], SR_KEY_ENTER, 0, 0, 0);
+     binding_set(&config->keyboard[SR_INPUT_CIRCLE], 'G', 0, 0, 0);
+     binding_set(&config->keyboard[SR_INPUT_CROSS], SR_KEY_SPACE, 0, 0, 0);
++    binding_set(&config->keyboard[SR_INPUT_SQUARE], 'F', 0, 0, 0);
+ }
+ 
+ #if SR_MENU_MOUSE_DEFAULTS
+@@ -265,6 +266,7 @@ static void menu_keyboard_defaults(SrInputConfig *config) {
+     binding_set(&config->keyboard[SR_INPUT_START], SR_KEY_TAB, 0, 0, 0);
+     binding_set(&config->keyboard[SR_INPUT_CIRCLE], SR_KEY_ENTER, SR_KEY_SPACE, 0, 0);
+     binding_set(&config->keyboard[SR_INPUT_CROSS], SR_KEY_BACKSPACE, 0, 0, 0);
++    binding_set(&config->keyboard[SR_INPUT_SQUARE], 'C', 'F', 0, 0);
+ }
+ #endif
+ 
+@@ -1091,6 +1093,7 @@ static int upgrade_mouse_bindings(SrInputConfig *config, const char *text) {
+     if (!strstr(text, "# KZL input config v") ||
+         strstr(text, INPUT_CONFIG_HEADER))
+         return 0;
++    if (strstr(text, "# KZL input config v5")) return 0;     /* the mouse has not changed since */
+     shooter_mouse_defaults(&old);
+     for (int i = 0; i < SR_INPUT_ACTIONS; i++)
+         if (!binding_equal(&config->mouse[i], &old.mouse[i])) return 0;
+@@ -1105,7 +1108,10 @@ static int upgrade_keyboard_bindings(SrInputConfig *config, const char *text) {
+         strstr(text, INPUT_CONFIG_HEADER))
+         return 0;
+     sr_input_config_defaults(&old);
+-    shooter_keyboard_defaults(&old);
++    if (strstr(text, "# KZL input config v5")) /* only C, for crawling, is new */
++        binding_set(&old.keyboard[SR_INPUT_SQUARE], 'F', 0, 0, 0);
++    else
++        shooter_keyboard_defaults(&old);
+     for (int i = 0; i < SR_INPUT_ACTIONS; i++)
+         if (!binding_equal(&config->keyboard[i], &old.keyboard[i])) return 0;
+     for (int i = 0; i < SR_INPUT_ANALOG_DIRECTIONS; i++)
+@@ -1340,10 +1346,20 @@ uint32_t sr_input_buttons(
+         mouse_down, mouse_context, pad_down, pad_context);
+ }
+ 
++static int s_axis_is_pad;
++
++uint32_t sr_input_axis_keys_as_pad(SrInputDownFn key_down, void *context, int on) {
++    int x = 0, y = 0;
++    s_axis_is_pad = on;
++    if (!on || !key_down || s_typing) return 0;
++    sr_input_config_keyboard_axis(&s_config, key_down, context, &x, &y);
++    return (x < 0 ? 0x80u : x > 0 ? 0x20u : 0u) | (y < 0 ? 0x10u : y > 0 ? 0x40u : 0u);
++}
++
+ void sr_input_keyboard_axis(
+     SrInputDownFn key_down, void *context, int *x, int *y) {
+     sr_input_config_keyboard_axis(
+-        &s_config, s_typing ? no_key : key_down, context, x, y);
++        &s_config, s_typing || s_axis_is_pad ? no_key : key_down, context, x, y);
+ }
+ 
+ void sr_input_analog(int raw_x, int raw_y, uint8_t *lx, uint8_t *ly) {
+diff --git a/src/rt/input_config.h b/src/rt/input_config.h
+index 7cab5b3..c557226 100644
+--- a/src/rt/input_config.h
++++ b/src/rt/input_config.h
+@@ -196,6 +196,8 @@ uint32_t sr_input_buttons(
+     SrInputDownFn key_down, void *key_context,
+     SrInputDownFn mouse_down, void *mouse_context,
+     SrInputDownFn pad_down, void *pad_context);
++/* The keys of the analog stick as D-pad buttons. While on, they do not move the stick as well. */
++uint32_t sr_input_axis_keys_as_pad(SrInputDownFn key_down, void *context, int on);
+ void sr_input_keyboard_axis(
+     SrInputDownFn key_down, void *context, int *x, int *y);
+ void sr_input_analog(int raw_x, int raw_y, uint8_t *lx, uint8_t *ly);
+diff --git a/src/rt/mouse_input.h b/src/rt/mouse_input.h
+index b427e38..f36a5d1 100644
+--- a/src/rt/mouse_input.h
++++ b/src/rt/mouse_input.h
+@@ -34,6 +34,13 @@ typedef struct {
+     int left_dragged;       /* the pointer has travelled since the press */
+     float press_x;
+     float press_y;
++    int right_wanted;       /* set by the menu code: take the right button instead of its binding */
++    int right_captured;     /* this press of it was taken; short or a drag, never a button */
++    int right_clicked;
++    int right_dragged;
++    float right_x;
++    float right_y;
++    int keys_are_pad;       /* set by the menu code: the keys for the stick (WASD) are the D-pad */
+ } SrMouseInput;
+ 
+ static inline void sr_mouse_reset(SrMouseInput *mouse) {
+@@ -52,6 +59,17 @@ static inline void sr_mouse_button(SrMouseInput *mouse, int button, int down) {
+             mouse->left_clicked = 1;
+         }
+     }
++    if (button == SR_MOUSE_RIGHT) {
++        if (down) {
++            mouse->right_captured = mouse->right_wanted;
++            mouse->right_dragged = 0;
++            mouse->right_clicked = 0;
++            mouse->right_x = mouse->pointer_x;
++            mouse->right_y = mouse->pointer_y;
++        } else if (mouse->held[button] && mouse->right_captured && !mouse->right_dragged) {
++            mouse->right_clicked = 1;
++        }
++    }
+     mouse->held[button] = down;
+     if (down) mouse->press_polls[button] = SR_MOUSE_PRESS_POLLS;
+ }
+@@ -92,15 +110,34 @@ static inline void sr_mouse_pointer(
+         float dx = x - mouse->press_x, dy = y - mouse->press_y;
+         if (dx * dx + dy * dy > SR_MOUSE_DRAG * SR_MOUSE_DRAG) mouse->left_dragged = 1;
+     }
++    if (mouse->held[SR_MOUSE_RIGHT]) {
++        float dx = x - mouse->right_x, dy = y - mouse->right_y;
++        if (dx * dx + dy * dy > SR_MOUSE_DRAG * SR_MOUSE_DRAG) mouse->right_dragged = 1;
++    }
+     mouse->pointer_moved = 1;
+ }
+ 
++/* Was the right button pressed and let go in one place? True once for each click. A drag never
++ * is one, nor is a press the menu code had not asked for. */
++static inline int sr_mouse_right_click(SrMouseInput *mouse) {
++    int clicked = mouse->right_clicked;
++    mouse->right_clicked = 0;
++    return clicked;
++}
++
++/* The right button is held and has travelled: it turns the camera. */
++static inline int sr_mouse_right_drag(const SrMouseInput *mouse) {
++    return mouse->held[SR_MOUSE_RIGHT] && mouse->right_captured && mouse->right_dragged;
++}
++
+ /* Advance one frame. Call after this frame's events and before sr_mouse_down. */
+ static inline void sr_mouse_poll(SrMouseInput *mouse) {
+     for (int i = SR_MOUSE_LEFT; i <= SR_MOUSE_X2; i++)
+         if (mouse->press_polls[i] >= 0) mouse->press_polls[i]--;
+     if (!mouse->held[SR_MOUSE_LEFT] && mouse->press_polls[SR_MOUSE_LEFT] < 0)
+         mouse->left_captured = 0;
++    if (!mouse->held[SR_MOUSE_RIGHT] && mouse->press_polls[SR_MOUSE_RIGHT] < 0)
++        mouse->right_captured = 0;
+     if (mouse->wheel_button) {
+         if (--mouse->wheel_polls > 0) return;
+         mouse->wheel_button = SR_MOUSE_NONE;
+@@ -123,6 +160,7 @@ static inline int sr_mouse_down(void *context, int button) {
+         return mouse->wheel_button == button;
+     if (button < SR_MOUSE_LEFT || button > SR_MOUSE_X2) return 0;
+     if (button == SR_MOUSE_LEFT && mouse->left_captured) return 0;
++    if (button == SR_MOUSE_RIGHT && mouse->right_captured) return 0;
+     return mouse->held[button] || mouse->press_polls[button] >= 0;
+ }
+ 
+@@ -144,6 +182,7 @@ static inline uint32_t sr_input_buttons_with_mouse(
+     uint32_t buttons = sr_input_buttons(
+         key_down, key_context, sr_mouse_down, mouse, pad_down, pad_context) |
+         sr_input_escape_buttons();
++    buttons |= sr_input_axis_keys_as_pad(key_down, key_context, mouse->keys_are_pad);
+     if (!buttons) return pointer;
+     mouse->other_input = 1;
+     return buttons;

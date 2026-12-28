@@ -1,0 +1,377 @@
+diff --git a/src/rt/audio.h b/src/rt/audio.h
+index 5ca6f63..04f79ae 100644
+--- a/src/rt/audio.h
++++ b/src/rt/audio.h
+@@ -12,6 +12,8 @@ void sr_audio_shutdown(void);
+ void sr_audio_push(
+     int channel, const int16_t *stereo, int frames,
+     int volume_left, int volume_right);
++/* 0 to 1, for everything the game plays. */
++void sr_audio_set_volume(float volume);
+ int sr_audio_queued(int channel);
+ int sr_audio_device_latency_frames(void);
+ int sr_audio_extra_lead(int block_frames);
+diff --git a/src/rt/audio_xaudio2.cpp b/src/rt/audio_xaudio2.cpp
+index 0754f91..957b2db 100644
+--- a/src/rt/audio_xaudio2.cpp
++++ b/src/rt/audio_xaudio2.cpp
+@@ -26,6 +26,7 @@ static CRITICAL_SECTION s_lock;
+ static int s_lock_initialized;
+ static IXAudio2 *s_engine;
+ static IXAudio2MasteringVoice *s_master;
++static float s_volume = 1.0f;
+ static IXAudio2SourceVoice *s_source;
+ static HANDLE s_event;
+ static HANDLE s_thread;
+@@ -279,6 +280,11 @@ static void release_backend(void) {
+     }
+ }
+ 
++extern "C" void sr_audio_set_volume(float volume) {
++    s_volume = volume;
++    if (s_master) s_master->SetVolume(volume);
++}
++
+ extern "C" int sr_audio_init(void) {
+     if (s_inited) return s_ok;
+     s_inited = 1;
+@@ -311,6 +317,7 @@ extern "C" int sr_audio_init(void) {
+     HRESULT result = XAudio2Create(&s_engine, 0, XAUDIO2_DEFAULT_PROCESSOR);
+     if (SUCCEEDED(result))
+         result = s_engine->CreateMasteringVoice(&s_master);
++    if (SUCCEEDED(result)) s_master->SetVolume(s_volume);
+ 
+     WAVEFORMATEX format = {};
+     format.wFormatTag = WAVE_FORMAT_PCM;
+diff --git a/src/rt/driver.c b/src/rt/driver.c
+index f8f1fab..48c7bcb 100644
+--- a/src/rt/driver.c
++++ b/src/rt/driver.c
+@@ -178,6 +178,8 @@ static int executable_sibling_path(
+ }
+ #endif
+ 
++int mga2_music_export(const char *folder);
++
+ int main(int argc, char **argv) {
+     uint32_t entry;
+     uint32_t boot_arglen = 0, boot_argp = 0;
+@@ -188,6 +190,8 @@ int main(int argc, char **argv) {
+     SetUnhandledExceptionFilter(sr_crash_filter);
+ 
+     for (int i = 1; i < argc; i++) {
++        if (strcmp(argv[i], "--extract-music") == 0)
++            return mga2_music_export(i + 1 < argc ? argv[i + 1] : NULL);
+         if (strcmp(argv[i], "--configure-input") == 0) {
+             int result;
+             if (!sr_input_init()) return 2;
+diff --git a/src/rt/gpu_d3d12/device.cpp b/src/rt/gpu_d3d12/device.cpp
+index 548260b..228e93a 100644
+--- a/src/rt/gpu_d3d12/device.cpp
++++ b/src/rt/gpu_d3d12/device.cpp
+@@ -1381,6 +1381,7 @@ static void poll_input(int *quit) {
+     const bool *keys = SDL_GetKeyboardState(nullptr);
+     sr_mouse_poll(&s_mouse);
+     sr_sdl_pointer_update(&s_pads);
++    sr_sdl_options_update(s_window, &s_pads);
+     s_pad = sr_sdl_pads_active(&s_pads);
+     s_pad_present = s_pad != nullptr;
+     s_buttons = sr_input_buttons_with_mouse(
+diff --git a/src/rt/gpu_d3d12/present.cpp b/src/rt/gpu_d3d12/present.cpp
+index 2d9f45f..a906624 100644
+--- a/src/rt/gpu_d3d12/present.cpp
++++ b/src/rt/gpu_d3d12/present.cpp
+@@ -31,6 +31,7 @@ static UINT s_display_width;
+ static UINT s_display_height;
+ static UINT s_capture_row_pitch;
+ static UINT64 s_capture_bytes;
++static bool s_smaa_ready;
+ static bool s_smaa_enabled;
+ 
+ static bool check_hr(HRESULT hr, const char *operation) {
+@@ -212,12 +213,20 @@ bool ged3d12_present_init(void) {
+     if (!create_display_texture() ||
+         !create_capture_readback() ||
+         !create_present_root_signature() ||
+-        !create_present_pipeline() ||
+-        (s_smaa_enabled &&
+-         !ged3d12_smaa_init(s_display_width, s_display_height))) {
++        !create_present_pipeline()) {
+         ged3d12_present_shutdown();
+         return false;
+     }
++    /* Always made, so that it can be turned on while the game runs. */
++    s_smaa_ready = ged3d12_smaa_init(s_display_width, s_display_height);
++    if (s_smaa_enabled && !s_smaa_ready) {
++        ged3d12_present_shutdown();
++        return false;
++    }
++    if (s_smaa_enabled)
++        fprintf(
++            stderr, "ged3d12: SMAA 1x High enabled at %ux%u\n",
++            s_display_width, s_display_height);
+     return true;
+ }
+ 
+@@ -233,7 +242,7 @@ void ged3d12_present_shutdown(void) {
+     s_display_height = 0;
+     s_capture_row_pitch = 0;
+     s_capture_bytes = 0;
+-    s_smaa_enabled = false;
++    s_smaa_enabled = s_smaa_ready = false;
+ }
+ 
+ bool ged3d12_present_record(
+@@ -248,6 +257,9 @@ bool ged3d12_present_record(
+         fprintf(stderr, "ged3d12: invalid present draw state\n");
+         return false;
+     }
++    const SrGraphicsConfig *config = sr_graphics_config_get();
++    s_smaa_enabled = s_smaa_ready && config &&
++        config->anti_aliasing == SR_GRAPHICS_ANTI_ALIASING_SMAA;
+     ID3D12GraphicsCommandList *command_list = ged3d12_command_list();
+     if (s_display_state != D3D12_RESOURCE_STATE_COPY_DEST) {
+         transition(command_list, s_display_texture, s_display_state,
+diff --git a/src/rt/gpu_d3d12/smaa.cpp b/src/rt/gpu_d3d12/smaa.cpp
+index afb27ec..48531f5 100644
+--- a/src/rt/gpu_d3d12/smaa.cpp
++++ b/src/rt/gpu_d3d12/smaa.cpp
+@@ -465,9 +465,6 @@ bool ged3d12_smaa_init(UINT width, UINT height) {
+         ged3d12_smaa_shutdown();
+         return false;
+     }
+-    fprintf(
+-        stderr, "ged3d12: SMAA 1x High enabled at %ux%u\n",
+-        s_width, s_height);
+     return true;
+ }
+ 
+diff --git a/src/rt/gpu_sdl3vk/sdl3vk.c b/src/rt/gpu_sdl3vk/sdl3vk.c
+index 8227b26..8dd2b2c 100644
+--- a/src/rt/gpu_sdl3vk/sdl3vk.c
++++ b/src/rt/gpu_sdl3vk/sdl3vk.c
+@@ -409,6 +409,7 @@ static void poll_input(int *quit) {
+     const bool *k = SDL_GetKeyboardState(NULL);
+     sr_mouse_poll(&s_mouse);
+     sr_sdl_pointer_update(&s_pads);
++    sr_sdl_options_update(s_win, &s_pads);
+     s_pad = sr_sdl_pads_active(&s_pads);
+     s_pad_present = s_pad != NULL;
+     s_buttons = sr_input_buttons_with_mouse(
+diff --git a/src/rt/graphics_config.c b/src/rt/graphics_config.c
+index 99c93a0..3c3cea9 100644
+--- a/src/rt/graphics_config.c
++++ b/src/rt/graphics_config.c
+@@ -95,6 +95,8 @@ void sr_graphics_config_defaults(SrGraphicsConfig *config) {
+     config->anti_aliasing = SR_GRAPHICS_ANTI_ALIASING_OFF;
+     config->skip_startup = 0u;
+     config->outlines = SR_GRAPHICS_OUTLINES_ORIGINAL;
++    config->volume = 100u;
++    config->fullscreen = 0u;
+ }
+ 
+ const char *sr_graphics_renderer_name(int renderer) {
+@@ -316,6 +318,43 @@ int sr_graphics_config_parse(
+             }
+             seen |= setting;
+             config->outlines = outlines;
++        } else if (text_equal(name, "volume")) {
++            char *end = NULL;
++            unsigned long parsed;
++            errno = 0;
++            parsed = strtoul(value, &end, 10);
++            if (errno || !end || *trim(end) || parsed > 100u) {
++                set_error(
++                    error, error_size, line_number,
++                    "volume must be an integer from 0 to 100", value);
++                return 0;
++            }
++            setting = 128u;
++            if (seen & setting) {
++                set_error(
++                    error, error_size, line_number,
++                    "duplicate setting", name);
++                return 0;
++            }
++            seen |= setting;
++            config->volume = (uint32_t)parsed;
++        } else if (text_equal(name, "fullscreen")) {
++            int parsed = toggle_from_name(value);
++            if (parsed < 0) {
++                set_error(
++                    error, error_size, line_number,
++                    "expected off or on", value);
++                return 0;
++            }
++            setting = 256u;
++            if (seen & setting) {
++                set_error(
++                    error, error_size, line_number,
++                    "duplicate setting", name);
++                return 0;
++            }
++            seen |= setting;
++            config->fullscreen = (uint32_t)parsed;
+         } else {
+             set_error(
+                 error, error_size, line_number,
+@@ -482,7 +521,8 @@ int sr_graphics_config_save(
+         config->texture_scale < SR_TEXTURE_SCALE_MIN ||
+         config->texture_scale > SR_TEXTURE_SCALE_MAX ||
+         config->d3d12_full_rate > 1u ||
+-        config->skip_startup > 1u) {
++        config->skip_startup > 1u ||
++        config->volume > 100u || config->fullscreen > 1u) {
+         set_error(
+             error, error_size, 0,
+             "graphics config contains invalid values", NULL);
+@@ -505,18 +545,21 @@ int sr_graphics_config_save(
+     }
+     ok = fprintf(
+             file,
+-        "# PSP recomp graphics config v5\n"
++        "# PSP recomp graphics config v6\n"
+         "renderer = %s\n"
+         "internal_resolution = %u\n"
+         "texture_scale = %u\n"
+         "d3d12_full_rate = %u\n"
+         "anti_aliasing = %s\n"
+         "skip_startup = %s\n"
+-        "outlines = %s\n",
++        "outlines = %s\n"
++        "volume = %u\n"
++        "fullscreen = %s\n",
+         renderer, config->internal_resolution,
+         config->texture_scale, config->d3d12_full_rate,
+         anti_aliasing, config->skip_startup ? "on" : "off",
+-        outlines) > 0 &&
++        outlines, config->volume,
++        config->fullscreen ? "on" : "off") > 0 &&
+          fflush(file) == 0 &&
+          _commit(_fileno(file)) == 0;
+     if (fclose(file) != 0) ok = 0;
+diff --git a/src/rt/graphics_config.h b/src/rt/graphics_config.h
+index 16061be..e14938b 100644
+--- a/src/rt/graphics_config.h
++++ b/src/rt/graphics_config.h
+@@ -39,6 +39,8 @@ typedef struct SrGraphicsConfig {
+     int anti_aliasing;
+     uint32_t skip_startup;
+     int outlines;
++    uint32_t volume;            /* 0 to 100 */
++    uint32_t fullscreen;        /* start full screen */
+ } SrGraphicsConfig;
+ 
+ void sr_graphics_config_defaults(SrGraphicsConfig *config);
+diff --git a/src/rt/input_config.c b/src/rt/input_config.c
+index 8fe75be..ae50986 100644
+--- a/src/rt/input_config.c
++++ b/src/rt/input_config.c
+@@ -1306,7 +1306,36 @@ float sr_input_right_stick_x(void) {
+     return (x < 0 ? zone - size : size - zone) / (1.0f - zone);
+ }
+ 
++static int s_right_stick_button;
++static int s_fullscreen_asked = -1;
++static int s_fullscreen = -1;
++
++void sr_input_note_right_stick_button(int down) {
++    s_right_stick_button = down;
++}
++
++int sr_input_right_stick_button(void) {
++    for (int action = 0; action < SR_INPUT_ACTIONS; action++) {
++        const SrInputBinding *binding = &s_config.gamepad[action];
++        for (int i = 0; i < binding->count; i++)
++            if (binding->values[i] == SR_PAD_RIGHT_STICK) return 0;
++    }
++    return s_right_stick_button;
++}
++
++void sr_window_ask_fullscreen(int fullscreen) { s_fullscreen_asked = fullscreen != 0; }
++
++int sr_window_take_fullscreen(void) {
++    int asked = s_fullscreen_asked;
++    s_fullscreen_asked = -1;
++    return asked;
++}
++
++void sr_window_note_fullscreen(int fullscreen) { s_fullscreen = fullscreen; }
++int sr_window_fullscreen(void) { return s_fullscreen; }
++
+ void sr_input_gamepad_disconnected(void) {
++    s_right_stick_button = 0;
+     s_right_stick_x = 0;
+     memset(&s_twin_stick_state, 0, sizeof(s_twin_stick_state));
+ }
+diff --git a/src/rt/input_config.h b/src/rt/input_config.h
+index 4134963..050839e 100644
+--- a/src/rt/input_config.h
++++ b/src/rt/input_config.h
+@@ -191,6 +191,14 @@ uint32_t sr_input_gamepad_sticks(
+ void sr_input_gamepad_disconnected(void);
+ /* The PSP has no right stick; a game can use it for something of its own. -1 to 1. */
+ float sr_input_right_stick_x(void);
++/* The right stick pressed in opens the options menu, unless it is bound to a button. */
++void sr_input_note_right_stick_button(int down);
++int sr_input_right_stick_button(void);
++/* Full screen, asked for from outside the window's own code. -1 while nothing is asked. */
++void sr_window_ask_fullscreen(int fullscreen);
++int sr_window_take_fullscreen(void);
++void sr_window_note_fullscreen(int fullscreen);
++int sr_window_fullscreen(void);      /* -1 when the window cannot do it */
+ int sr_input_twin_stick_enabled(void);
+ int sr_input_twin_stick_aim(float *x, float *y);
+ const SrInputConfig *sr_input_config_get(void);
+diff --git a/src/rt/input_sdl.h b/src/rt/input_sdl.h
+index 488ee4b..24d7150 100644
+--- a/src/rt/input_sdl.h
++++ b/src/rt/input_sdl.h
+@@ -154,6 +154,19 @@ static inline void sr_sdl_pointer_update(SrSdlPads *pads) {
+     else SDL_ShowCursor();
+ }
+ 
++/* What the options menu needs from the window. */
++static inline void sr_sdl_options_update(SDL_Window *window, const SrSdlPads *pads) {
++    SDL_Gamepad *pad = sr_sdl_pads_active(pads);
++    int now = (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0;
++    int asked = sr_window_take_fullscreen();
++    if (asked >= 0 && asked != now && !SDL_SetWindowFullscreen(window, asked != 0))
++        SDL_Log("full screen: %s", SDL_GetError());
++    sr_window_note_fullscreen(now);
++    if (pad)
++        sr_input_note_right_stick_button(
++            SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_RIGHT_STICK));
++}
++
+ static inline int sr_sdl_pads_find(const SrSdlPads *pads, SDL_JoystickID id) {
+     for (int i = 0; i < pads->count; i++)
+         if (SDL_GetGamepadID(pads->open[i]) == id) return i;
+diff --git a/src/rt/window_mode.h b/src/rt/window_mode.h
+index 9c986e9..63a7787 100644
+--- a/src/rt/window_mode.h
++++ b/src/rt/window_mode.h
+@@ -2,18 +2,22 @@
+ #ifndef PSP_RECOMP_WINDOW_MODE_H
+ #define PSP_RECOMP_WINDOW_MODE_H
+ 
++#include "graphics_config.h"
++
+ #include <ctype.h>
+ #include <stdlib.h>
+ #include <string.h>
+ 
+ /* SR_FULLSCREEN=1 or 0 decides. Otherwise the window starts full screen
+- * when RecompLauncher runs in Big Picture mode (RECOMPLAUNCHER_MODE=bigpicture). F11 toggles
++ * when the settings say so, or when RecompLauncher runs in Big Picture mode (RECOMPLAUNCHER_MODE=bigpicture). F11 toggles
+  * it in the D3D12 and Vulkan backends. */
+ static inline int sr_start_fullscreen(void) {
+     static const char bigpicture[] = "bigpicture";
+     const char *value = getenv("SR_FULLSCREEN");
++    const SrGraphicsConfig *config = sr_graphics_config_get();
+     size_t i;
+     if (value && value[0]) return strcmp(value, "0") != 0;
++    if (config && config->fullscreen) return 1;
+     value = getenv("RECOMPLAUNCHER_MODE");
+     if (!value) return 0;
+     for (i = 0; bigpicture[i]; i++)

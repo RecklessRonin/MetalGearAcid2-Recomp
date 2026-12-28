@@ -1,0 +1,74 @@
+diff --git a/src/rt/ge.c b/src/rt/ge.c
+--- a/src/rt/ge.c
++++ b/src/rt/ge.c
+@@ -4209,6 +4209,62 @@
+     raster_tri(&first, &second, c, 0);
+ }
+ 
++/* A patch none of whose points is clipped or dropped goes out as its grid of points and an
++ * index list: the same triangles in the same order, with each point projected and copied once.
++ * Returns 0 to leave the patch to the triangle by triangle path. */
++static int draw_patch_indexed(const CVtx *points, int width, int height) {
++    static uint16_t *list;
++    static size_t list_capacity;
++    static int list_width, list_height, list_swap;
++    static int off = -1;
++    if (off < 0) off = getenv("SR_D3D12_NO_INDEXED") ? 1 : 0;
++    size_t count = (size_t)width * (size_t)height;
++    if (off || sr_perf_path_off(SR_PATH_INDEXED_CAPTURE) ||
++        !s_backend || !s_backend->tri_indexed ||
++        !ge.shade_gouraud || ge.clear ||
++        width < 2 || height < 2 || count > 65535u) {
++        return 0;
++    }
++    for (size_t i = 0; i < count; i++) {
++        const CVtx *p = &points[i];
++        if (p->oor || p->ozp || p->ozn || !(p->cw > NEAR_W) || !(clip_d_nearz(p) >= 0.0f))
++            return 0;
++    }
++    size_t need = (size_t)(width - 1) * (size_t)(height - 1) * 6u;
++    int swap = ge.cull_enable && (ge.cull & 1u) == 0u;
++    if (width != list_width || height != list_height || swap != list_swap) {
++        if (need > list_capacity) {
++            uint16_t *grown = (uint16_t *)realloc(list, need * sizeof(*list));
++            if (!grown) return 0;
++            list = grown;
++            list_capacity = need;
++        }
++        uint16_t *to = list;
++        for (int v = 0; v + 1 < height; v++) {
++            for (int u = 0; u + 1 < width; u++) {
++                uint16_t top = (uint16_t)(v * width + u);
++                uint16_t bottom = (uint16_t)(top + width);
++                uint16_t corner[6] = {
++                    top, bottom, (uint16_t)(top + 1),
++                    (uint16_t)(top + 1), bottom, (uint16_t)(bottom + 1)};
++                for (int k = 0; k < 6; k += 3) {
++                    to[0] = corner[k + swap];
++                    to[1] = corner[k + 1 - swap];
++                    to[2] = corner[k + 2];
++                    to += 3;
++                }
++            }
++        }
++        list_width = width;
++        list_height = height;
++        list_swap = swap;
++    }
++    Vtx *table = s_patch_through_cache;
++    for (size_t i = 0; i < count; i++)
++        project_cvtx(&points[i], &table[i]);
++    return s_backend->tri_indexed(table, (uint32_t)count, list, (uint32_t)need, 1);
++}
++
+ static void draw_patch_grid(
+     const ModelVtx *vertices, int width, int height,
+     const VFmt *vf) {
+@@ -4227,6 +4283,7 @@
+         }
+     }
+     int batch_triangles = (ge.patch_primitive & 3u) == 0u;
++    if (batch_triangles && transform && draw_patch_indexed(transform, width, height)) return;
+     if (batch_triangles) begin_backend_tri_batch(!vf->through);
+     for (int v = 0; v + 1 < height; v++) {
+         for (int u = 0; u + 1 < width; u++) {

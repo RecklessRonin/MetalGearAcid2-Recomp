@@ -146,8 +146,7 @@ class CardRenderingIntegrationTests(unittest.TestCase):
             target.mkdir()
             shutil.copy2(executable, target / "mga2.exe")
             shutil.copy2(require_file(executable.with_name("SDL3.dll"), "SDL3 DLL"), target)
-            for directory in ("assets", "font"):
-                shutil.copytree(executable.parent / directory, target / directory)
+            shutil.copytree(executable.parent / "assets", target / "assets")
 
         cards = cls.root / "modded" / "mods" / "cards"
         if export_cards.main([str(cls.iso), "--out", str(cards)]) != 0:

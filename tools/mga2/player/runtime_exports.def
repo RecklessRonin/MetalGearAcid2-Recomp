@@ -1,0 +1,52 @@
+; What the game library uses from mga2.exe. build_game.py links against these names.
+; The C library's functions go through our own (game_library.c): exported directly, the linker
+; makes some of them jump to themselves.
+LIBRARY mga2.exe
+EXPORTS
+    g_mem DATA
+    g_scratchpad DATA
+    g_sr_gpu_vram_read_watch DATA
+    g_sr_gpu_vram_write_watch DATA
+    sr_sched_on DATA
+    sr_timeslice DATA
+    dispatch
+    mga2_wide_factor
+    sr_activate_dispatch_table
+    sr_disable_native_function
+    sr_gpu_vram_dirty
+    sr_gpu_vram_prepare_write
+    sr_gpu_vram_read
+    sr_interpret_entry
+    sr_lwl
+    sr_lwr
+    sr_module_patch_import
+    sr_module_set_policy
+    sr_oor
+    sr_set_dispatch_table
+    sr_swl
+    sr_swr
+    sr_syscall_lib
+    sr_vfpu_cos
+    sr_vfpu_rsqrt
+    sr_vfpu_sin
+    sr_vfpu_sqrt
+    sr_vread
+    sr_vwrite
+    sr_yield
+    f_0880bc88
+    f_088a2d00
+    f_088a7de0
+    f_088ce33c
+    f_088cf268
+    f_088dfcec
+    f_089b05f4
+    ceil = mga2_c_ceil
+    ceilf = mga2_c_ceilf
+    floor = mga2_c_floor
+    floorf = mga2_c_floorf
+    fmod = mga2_c_fmod
+    memcpy = mga2_c_memcpy
+    memmove = mga2_c_memmove
+    memset = mga2_c_memset
+    nearbyintf = mga2_c_nearbyintf
+    sqrtf = mga2_c_sqrtf

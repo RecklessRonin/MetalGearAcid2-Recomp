@@ -1,0 +1,15 @@
+diff --git a/src/rt/ge.c b/src/rt/ge.c
+index 3e865dc..a5de817 100644
+--- a/src/rt/ge.c
++++ b/src/rt/ge.c
+@@ -5278,9 +5278,7 @@ void ge_execute_op(uint32_t op, uint32_t pc) {
+             case GE_MATERIALUPDATE:  ge.mat_update = data & 7; break;
+             case GE_MATERIALEMISSIVE:ge.mat_emissive = data; break;
+             case GE_MATERIALAMBIENT: ge.material=data; ge.material_set=1; break;
+-            case GE_MATERIALDIFFUSE: ge.mat_diffuse=data;
+-                /* Flat-colour fallback for colourless vertices also tracks diffuse. */
+-                ge.material=data; ge.material_set=1; break;
++            case GE_MATERIALDIFFUSE: ge.mat_diffuse = data; break;
+             case GE_MATERIALSPECULAR:ge.mat_specular = data; break;
+             case GE_MATERIALALPHA:   ge.material_alpha=data&0xFF; ge.material_alpha_set=1; break;
+             case GE_MATERIALSPECULARCOEF: ge.spec_coef = decode_float24(data); break;

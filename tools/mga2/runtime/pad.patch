@@ -1,0 +1,14 @@
+diff --git a/src/rt/hle.c b/src/rt/hle.c
+index 229add5..92f4711 100644
+--- a/src/rt/hle.c
++++ b/src/rt/hle.c
+@@ -3087,6 +3087,9 @@ static uint32_t h_CtrlButtons(void) {
+      * confirmed things the game was not ready for); START alone advances the intro without that.
+      * SR_PAD=<hex> overrides the mask; SR_PADPERIOD/SR_PADWIDTH tune the cadence. */
+     const char *m = getenv("SR_PAD");
++#ifdef SR_GAME_BUTTONS
++    if (!m) return keys;            /* someone is playing: never press START for them */
++#endif
+     uint32_t mask = m ? (uint32_t)strtoul(m, NULL, 16) : 0x0008u;   /* START */
+     const char *pe = getenv("SR_PADPERIOD"); int period = pe ? atoi(pe) : 240;
+     const char *pw = getenv("SR_PADWIDTH");  int width  = pw ? atoi(pw) : 4;

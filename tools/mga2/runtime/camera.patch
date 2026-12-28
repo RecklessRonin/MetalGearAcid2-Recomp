@@ -1,0 +1,46 @@
+diff --git a/src/rt/input_config.c b/src/rt/input_config.c
+index 4b8d915..8fe75be 100644
+--- a/src/rt/input_config.c
++++ b/src/rt/input_config.c
+@@ -1277,6 +1277,8 @@ void sr_input_analog(int raw_x, int raw_y, uint8_t *lx, uint8_t *ly) {
+     sr_input_config_analog(&s_config, raw_x, raw_y, lx, ly);
+ }
+ 
++static int s_right_stick_x;
++
+ uint32_t sr_input_gamepad_sticks(
+     uint32_t buttons,
+     const SrInputSticks *sticks,
+@@ -1293,10 +1295,19 @@ uint32_t sr_input_gamepad_sticks(
+         &output_ly);
+     if (lx) *lx = output_lx;
+     if (ly) *ly = output_ly;
++    s_right_stick_x = sticks ? sticks->aim_x : 0;
+     return result;
+ }
+ 
++float sr_input_right_stick_x(void) {
++    float x = (float)s_right_stick_x / 32768.0f, zone = (float)s_config.deadzone;
++    float size = x < 0 ? -x : x;
++    if (size <= zone || zone >= 1.0f) return 0;
++    return (x < 0 ? zone - size : size - zone) / (1.0f - zone);
++}
++
+ void sr_input_gamepad_disconnected(void) {
++    s_right_stick_x = 0;
+     memset(&s_twin_stick_state, 0, sizeof(s_twin_stick_state));
+ }
+ 
+diff --git a/src/rt/input_config.h b/src/rt/input_config.h
+index 7318147..4134963 100644
+--- a/src/rt/input_config.h
++++ b/src/rt/input_config.h
+@@ -189,6 +189,8 @@ uint32_t sr_input_gamepad_sticks(
+     uint8_t *lx,
+     uint8_t *ly);
+ void sr_input_gamepad_disconnected(void);
++/* The PSP has no right stick; a game can use it for something of its own. -1 to 1. */
++float sr_input_right_stick_x(void);
+ int sr_input_twin_stick_enabled(void);
+ int sr_input_twin_stick_aim(float *x, float *y);
+ const SrInputConfig *sr_input_config_get(void);

@@ -1,0 +1,172 @@
+diff --git a/src/rt/ge.c b/src/rt/ge.c
+index a5de817..0964b12 100644
+--- a/src/rt/ge.c
++++ b/src/rt/ge.c
+@@ -479,9 +479,20 @@ static void read_pos_raw(uint32_t addr, const VFmt *v, float *x, float *y, float
+     }
+ }
+ 
++/* A game can define SR_GE_MARKER and SR_GE_POINT: the first is given the data of every NOP that
++ * has some and says whether 2D points are now to go through the second. */
++#ifdef SR_GE_MARKER
++int SR_GE_MARKER(uint32_t data, int moving);
++void SR_GE_POINT(float *x, float *y);
++static int s_points_move;
++#endif
++
+ static void read_pos(uint32_t addr, const VFmt *v, float *x, float *y, float *z) {
+     if (v->morph_n <= 1) {
+         read_pos_raw(addr, v, x, y, z);
++#ifdef SR_GE_MARKER
++        if (s_points_move && v->through) SR_GE_POINT(x, y);
++#endif
+         return;
+     }
+     *x = *y = *z = 0.0f;
+@@ -5138,7 +5149,13 @@ void ge_execute_op(uint32_t op, uint32_t pc) {
+     s_list_sig=s_list_sig*1000003ul+op;
+     {
+         switch (cmd) {
+-            case GE_NOP: case 0xFF: break;   /* 0xFF = GE_CMD_NOP_FF (padding, PPSSPP) */
++#ifdef SR_GE_MARKER
++            case GE_NOP: if (data) s_points_move = SR_GE_MARKER(data, s_points_move); break;
++            case 0xFF: break;
++#else
++            case GE_NOP: case 0xFF: break;
++#endif
++               /* 0xFF = GE_CMD_NOP_FF (padding, PPSSPP) */
+             case GE_VADDR:    ge.vaddr=ge_rel_addr(data); break;
+             case GE_IADDR:    ge.iaddr=ge_rel_addr(data); break;
+             case GE_BASE:     ge.base=data; break;
+diff --git a/src/rt/graphics_config.c b/src/rt/graphics_config.c
+index c7ad316..22e2fd9 100644
+--- a/src/rt/graphics_config.c
++++ b/src/rt/graphics_config.c
+@@ -86,6 +86,22 @@ static int toggle_from_name(const char *name) {
+     return -1;
+ }
+ 
++const char *const sr_graphics_place_names[SR_GRAPHICS_PLACES] = {
++    "place_status", "place_alert", "place_dial", "place_buttons",
++    "place_labels", "place_cards", "place_menu",
++};
++
++static int place_index(const char *name) {
++    for (int i = 0; i < SR_GRAPHICS_PLACES; i++)
++        if (text_equal(name, sr_graphics_place_names[i])) return i;
++    return -1;
++}
++
++static int place_valid(const SrGraphicsPlace *place) {
++    return place->x >= -480 && place->x <= 480 && place->y >= -272 && place->y <= 272 &&
++           place->size >= 50 && place->size <= 200;
++}
++
+ void sr_graphics_config_defaults(SrGraphicsConfig *config) {
+     if (!config) return;
+     config->renderer = SR_GRAPHICS_RENDERER_D3D12;
+@@ -104,6 +120,10 @@ void sr_graphics_config_defaults(SrGraphicsConfig *config) {
+     config->hide_buttons = 0u;
+     config->smooth_surfaces = 0u;
+     config->smooth_video = 0u;
++    for (int i = 0; i < SR_GRAPHICS_PLACES; i++) {
++        config->places[i].x = config->places[i].y = 0;
++        config->places[i].size = 100;
++    }
+ }
+ 
+ const char *sr_graphics_renderer_name(int renderer) {
+@@ -393,6 +413,26 @@ int sr_graphics_config_parse(
+             }
+             seen |= setting;
+             *chosen = (uint32_t)parsed;
++        } else if (place_index(name) >= 0) {
++            int index = place_index(name), end = 0;
++            SrGraphicsPlace place;
++            setting = 65536u << index;
++            if (seen & setting) {
++                set_error(
++                    error, error_size, line_number,
++                    "duplicate setting", name);
++                return 0;
++            }
++            if (sscanf(value, "%d %d %d %n", &place.x, &place.y, &place.size, &end) != 3 ||
++                value[end] || !place_valid(&place)) {
++                set_error(
++                    error, error_size, line_number,
++                    "expected how far right, how far down and the size in percent, from 50 to 200",
++                    value);
++                return 0;
++            }
++            seen |= setting;
++            config->places[index] = place;
+         } else {
+             set_error(
+                 error, error_size, line_number,
+@@ -570,6 +610,13 @@ int sr_graphics_config_save(
+             "graphics config contains invalid values", NULL);
+         return 0;
+     }
++    for (int i = 0; i < SR_GRAPHICS_PLACES; i++)
++        if (!place_valid(&config->places[i])) {
++            set_error(
++                error, error_size, 0,
++                "graphics config contains invalid values", sr_graphics_place_names[i]);
++            return 0;
++        }
+     length = snprintf(
+         temporary, sizeof(temporary), "%s.tmp", s_config_path);
+     if (length < 0 || (size_t)length >= sizeof(temporary)) {
+@@ -587,7 +634,7 @@ int sr_graphics_config_save(
+     }
+     ok = fprintf(
+             file,
+-        "# PSP recomp graphics config v9\n"
++        "# PSP recomp graphics config v10\n"
+         "renderer = %s\n"
+         "internal_resolution = %u\n"
+         "texture_scale = %u\n"
+@@ -615,8 +662,14 @@ int sr_graphics_config_save(
+         config->hide_dial ? "on" : "off",
+         config->hide_buttons ? "on" : "off",
+         config->smooth_surfaces ? "on" : "off",
+-        config->smooth_video ? "on" : "off") > 0 &&
+-         fflush(file) == 0 &&
++        config->smooth_video ? "on" : "off") > 0;
++    for (int i = 0; ok && i < SR_GRAPHICS_PLACES; i++) {
++        const SrGraphicsPlace *place = &config->places[i];
++        if (place->x || place->y || place->size != 100)     /* only what was changed */
++            ok = fprintf(file, "%s = %d %d %d\n", sr_graphics_place_names[i],
++                         place->x, place->y, place->size) > 0;
++    }
++    ok = ok && fflush(file) == 0 &&
+          _commit(_fileno(file)) == 0;
+     if (fclose(file) != 0) ok = 0;
+     if (!ok) {
+diff --git a/src/rt/graphics_config.h b/src/rt/graphics_config.h
+index 5d28431..453871f 100644
+--- a/src/rt/graphics_config.h
++++ b/src/rt/graphics_config.h
+@@ -31,6 +31,14 @@ enum SrGraphicsOutlines {
+     SR_GRAPHICS_OUTLINES_OFF,
+ };
+ 
++/* Where a game puts a part of what it draws over the picture. */
++typedef struct SrGraphicsPlace {
++    int x, y;                   /* moved this far, in PSP pixels */
++    int size;                   /* percent */
++} SrGraphicsPlace;
++#define SR_GRAPHICS_PLACES 7
++extern const char *const sr_graphics_place_names[SR_GRAPHICS_PLACES];
++
+ typedef struct SrGraphicsConfig {
+     int renderer;
+     uint32_t internal_resolution;
+@@ -48,6 +56,7 @@ typedef struct SrGraphicsConfig {
+     uint32_t hide_buttons;      /* on screen, unless the mouse is in use */
+     uint32_t smooth_surfaces;   /* finer sampling of what is drawn in 3D */
+     uint32_t smooth_video;      /* films enlarged smoothly */
++    SrGraphicsPlace places[SR_GRAPHICS_PLACES];
+ } SrGraphicsConfig;
+ 
+ void sr_graphics_config_defaults(SrGraphicsConfig *config);

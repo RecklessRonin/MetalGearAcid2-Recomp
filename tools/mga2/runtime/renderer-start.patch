@@ -1,0 +1,898 @@
+diff --git a/src/rt/gpu_d3d12/device.cpp b/src/rt/gpu_d3d12/device.cpp
+index f831175..df8eec5 100644
+--- a/src/rt/gpu_d3d12/device.cpp
++++ b/src/rt/gpu_d3d12/device.cpp
+@@ -28,6 +28,7 @@ extern "C" {
+ #include "../window_mode.h"
+ #include "film_mod.h"
+ #include "picture_filter.h"
++#include "renderer_start.h"
+ }
+ 
+ #define PSP_W 480
+@@ -277,7 +278,7 @@ static void pix_end_event(void) {
+ 
+ static int check_hr(HRESULT hr, const char *operation) {
+     if (SUCCEEDED(hr)) return 1;
+-    fprintf(stderr, "ged3d12: %s failed (HRESULT 0x%08lx)\n",
++    mga2_renderer_fault("ged3d12: %s failed (HRESULT 0x%08lx)",
+             operation, (unsigned long)hr);
+     return 0;
+ }
+@@ -431,7 +432,7 @@ int ged3d12_window_init(const char *title) {
+         return 0;
+     }
+     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
+-        fprintf(stderr, "ged3d12: SDL_Init failed: %s\n", SDL_GetError());
++        mga2_renderer_fault("ged3d12: SDL_Init failed: %s", SDL_GetError());
+         return 0;
+     }
+     s_sdl_initialized = 1;
+@@ -440,7 +441,7 @@ int ged3d12_window_init(const char *title) {
+         SDL_WINDOW_RESIZABLE |
+             (sr_start_fullscreen() ? SDL_WINDOW_FULLSCREEN : 0));
+     if (!s_window) {
+-        fprintf(stderr, "ged3d12: SDL_CreateWindow failed: %s\n", SDL_GetError());
++        mga2_renderer_fault("ged3d12: SDL_CreateWindow failed: %s", SDL_GetError());
+         ged3d12_window_shutdown();
+         return 0;
+     }
+@@ -531,7 +532,7 @@ static int choose_adapter(IDXGIFactory4 *factory, DXGI_ADAPTER_DESC1 *selected_d
+         RELEASE_COM(adapter);
+     }
+     RELEASE_COM(factory6);
+-    fprintf(stderr, "ged3d12: no hardware adapter supports D3D12 feature level 11_0\n");
++    mga2_renderer_fault("ged3d12: no hardware adapter supports D3D12 feature level 11_0");
+     return 0;
+ }
+ 
+@@ -1050,11 +1051,13 @@ static int device_init(void) {
+     }
+ 
+     DXGI_ADAPTER_DESC1 adapter_desc = {};
+-    int ok = choose_adapter(factory, &adapter_desc) &&
++    int ok = !mga2_renderer_test_fails("d3d12-adapter") &&
++             choose_adapter(factory, &adapter_desc) &&
+              create_queues_and_fences() &&
+              create_descriptor_heaps() &&
+              create_root_signature() &&
+              create_frame_resources() &&
++             !mga2_renderer_test_fails("d3d12-swapchain") &&
+              create_swapchain(factory) &&
+              ged3d12_present_init();
+     RELEASE_COM(factory);
+@@ -1075,7 +1078,7 @@ static int device_init(void) {
+         release_device();
+         return 0;
+     }
+-    if (!ged3d12_pipeline_cache_init()) {
++    if (mga2_renderer_test_fails("d3d12-shaders") || !ged3d12_pipeline_cache_init()) {
+         release_device();
+         return 0;
+     }
+@@ -1746,6 +1749,13 @@ static int device_present(uint32_t fbaddr, int format, uint32_t stride) {
+     poll_input(&quit);
+     LONGLONG stage_poll_done = stage_counter();
+     if (quit) return 0;
++    if (mga2_renderer_test_lost("d3d12-lost")) {
++        ID3D12Device5 *device = nullptr;
++        if (SUCCEEDED(s_device->QueryInterface(IID_PPV_ARGS(&device)))) {
++            device->RemoveDevice();
++            device->Release();
++        }
++    }
+     if (!resize_swapchain()) return -2;
+     LONGLONG stage_resize_done = stage_counter();
+ 
+@@ -2019,6 +2029,11 @@ static const GeBackend k_backend = {
+     ged3d12_vertex_capture_tri_indexed,
+ };
+ 
++extern "C" int ged3d12_device_lost(void) {
++    HRESULT reason = s_device ? s_device->GetDeviceRemovedReason() : S_OK;
++    return !check_hr(reason, "D3D12 device removed reason");
++}
++
+ extern "C" const GeBackend *ged3d12_backend(void) { return &k_backend; }
+ extern "C" uint32_t ged3d12_buttons(void) { return s_buttons; }
+ extern "C" void ged3d12_analog(uint8_t *lx, uint8_t *ly) {
+diff --git a/src/rt/gpu_d3d12/device.h b/src/rt/gpu_d3d12/device.h
+index 7bee08f..d5c9b51 100644
+--- a/src/rt/gpu_d3d12/device.h
++++ b/src/rt/gpu_d3d12/device.h
+@@ -14,6 +14,8 @@ void ged3d12_window_shutdown(void);
+ void ged3d12_set_title(const char *title);
+ 
+ const GeBackend *ged3d12_backend(void);
++/* The driver stopped, or was replaced, since the start. */
++int ged3d12_device_lost(void);
+ 
+ uint32_t ged3d12_buttons(void);
+ void     ged3d12_analog(uint8_t *lx, uint8_t *ly);
+diff --git a/src/rt/gpu_d3d12/framebuffer.cpp b/src/rt/gpu_d3d12/framebuffer.cpp
+index 57fd0fb..4ff1a5b 100644
+--- a/src/rt/gpu_d3d12/framebuffer.cpp
++++ b/src/rt/gpu_d3d12/framebuffer.cpp
+@@ -8,6 +8,7 @@ extern "C" {
+ #include "../recomp.h"
+ #include "film_mod.h"
+ #include "picture_filter.h"
++#include "renderer_start.h"
+ }
+ 
+ #include <stdio.h>
+@@ -126,7 +127,7 @@ static uint16_t s_scaled_depth_row[GE_D3D12_FRAMEBUFFER_WIDTH * 8u];
+ 
+ static bool check_hr(HRESULT hr, const char *operation) {
+     if (SUCCEEDED(hr)) return true;
+-    fprintf(stderr, "ged3d12: %s failed (HRESULT 0x%08lx)\n",
++    mga2_renderer_fault("ged3d12: %s failed (HRESULT 0x%08lx)",
+             operation, (unsigned long)hr);
+     return false;
+ }
+diff --git a/src/rt/gpu_d3d12/present.cpp b/src/rt/gpu_d3d12/present.cpp
+index 509c557..15b79ad 100644
+--- a/src/rt/gpu_d3d12/present.cpp
++++ b/src/rt/gpu_d3d12/present.cpp
+@@ -2,6 +2,7 @@
+ #ifdef SR_WIDE_PICTURE
+ #include "ultrawide.h"
+ #endif
++#include "renderer_start.h"
+ 
+ #include "device.h"
+ #include "framebuffer.h"
+@@ -41,7 +42,7 @@ static bool s_smaa_enabled;
+ 
+ static bool check_hr(HRESULT hr, const char *operation) {
+     if (SUCCEEDED(hr)) return true;
+-    fprintf(stderr, "ged3d12: %s failed (HRESULT 0x%08lx)\n",
++    mga2_renderer_fault("ged3d12: %s failed (HRESULT 0x%08lx)",
+             operation, (unsigned long)hr);
+     return false;
+ }
+diff --git a/src/rt/gpu_d3d12/smaa.cpp b/src/rt/gpu_d3d12/smaa.cpp
+index 48531f5..986064a 100644
+--- a/src/rt/gpu_d3d12/smaa.cpp
++++ b/src/rt/gpu_d3d12/smaa.cpp
+@@ -1,6 +1,7 @@
+ #include "smaa.h"
+ 
+ #include "device.h"
++#include "renderer_start.h"
+ 
+ #include <limits.h>
+ #include <stdint.h>
+@@ -58,8 +59,8 @@ static UINT s_srv_stride;
+ 
+ static bool check_hr(HRESULT hr, const char *operation) {
+     if (SUCCEEDED(hr)) return true;
+-    fprintf(
+-        stderr, "ged3d12: SMAA %s failed (HRESULT 0x%08lx)\n",
++    mga2_renderer_fault(
++        "ged3d12: SMAA %s failed (HRESULT 0x%08lx)",
+         operation, (unsigned long)hr);
+     return false;
+ }
+diff --git a/src/rt/gpu_sdl3vk/ge_gpu.c b/src/rt/gpu_sdl3vk/ge_gpu.c
+index c65b962..83e04e2 100644
+--- a/src/rt/gpu_sdl3vk/ge_gpu.c
++++ b/src/rt/gpu_sdl3vk/ge_gpu.c
+@@ -38,6 +38,7 @@
+ #include "sdl3vk.h"
+ #include "shader_state.h"
+ #include "card_mods.h"
++#include "renderer_start.h"
+ #include "../graphics_config.h"
+ #include "../texture_scaler.h"
+ 
+@@ -213,7 +214,8 @@ static uint32_t s_scaled_color_row[FB_W * SR_GRAPHICS_SCALE_MAX];
+ static uint16_t s_scaled_depth_row[FB_W * SR_GRAPHICS_SCALE_MAX];
+ 
+ #define VKC(expr) do { VkResult vr_ = (expr); if (vr_ != VK_SUCCESS) { \
+-    fprintf(stderr, "gegpu: %s failed: %d\n", #expr, (int)vr_); return 0; } } while (0)
++    sdl3vk_note_result((int)vr_); \
++    mga2_renderer_fault("gegpu: %s failed: %d", #expr, (int)vr_); return 0; } } while (0)
+ 
+ /* ---- small helpers -------------------------------------------------------------------- */
+ 
+@@ -2079,6 +2081,8 @@ static int gegpu_init(void) {
+     smc.codeSize = sizeof(k_frag_spv); smc.pCode = k_frag_spv;
+     VKC(vkCreateShaderModule(s_dev, &smc, NULL, &s_fs));
+ 
++    if (mga2_renderer_test_fails("vulkan-shaders")) return 0;
++
+     /* shared clamp samplers (render-target sampling + snapshot) */
+     {
+         VkSamplerCreateInfo sci = { VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
+diff --git a/src/rt/gpu_sdl3vk/sdl3vk.c b/src/rt/gpu_sdl3vk/sdl3vk.c
+index e9bcf30..af45986 100644
+--- a/src/rt/gpu_sdl3vk/sdl3vk.c
++++ b/src/rt/gpu_sdl3vk/sdl3vk.c
+@@ -13,6 +13,7 @@
+  * GPLv2+: it consumes ge.c, whose GE semantics are derived from PPSSPP. */
+ 
+ #include "sdl3vk.h"
++#include "renderer_start.h"
+ #include "../picture_fit.h"
+ #include "../input_sdl.h"
+ #include "../window_mode.h"
+@@ -62,8 +63,19 @@ static uint32_t s_buttons;
+ static uint8_t  s_lx = 128, s_ly = 128;
+ static int      s_pad_present;
+ 
++static int s_lost;
++
++void sdl3vk_note_result(int result) {
++    if (result == VK_ERROR_DEVICE_LOST) s_lost = 1;
++}
++
++int sdl3vk_device_lost(void) {
++    return s_lost;
++}
++
+ #define VK_TRY(expr) do { VkResult vr_ = (expr); if (vr_ != VK_SUCCESS) { \
+-    fprintf(stderr, "sdl3vk: %s failed: %d\n", #expr, (int)vr_); return 0; } } while (0)
++    sdl3vk_note_result((int)vr_); \
++    mga2_renderer_fault("sdl3vk: %s failed: %d", #expr, (int)vr_); return 0; } } while (0)
+ 
+ static VKAPI_ATTR VkBool32 VKAPI_CALL validation_message(
+     VkDebugUtilsMessageSeverityFlagBitsEXT severity,
+@@ -198,9 +210,9 @@ static int create_swapchain(void) {
+ 
+ /* ---- init --------------------------------------------------------------------------- */
+ 
+-int sdl3vk_init(const char *title) {
++static int start(const char *title) {
+     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
+-        fprintf(stderr, "sdl3vk: SDL_Init failed: %s\n", SDL_GetError());
++        mga2_renderer_fault("sdl3vk: SDL_Init failed: %s", SDL_GetError());
+         return 0;
+     }
+     s_win = SDL_CreateWindow(title ? title : "PSP Recomp",
+@@ -208,7 +220,7 @@ int sdl3vk_init(const char *title) {
+                              SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE |
+                                  (sr_start_fullscreen() ? SDL_WINDOW_FULLSCREEN : 0));
+     if (!s_win) {
+-        fprintf(stderr, "sdl3vk: SDL_CreateWindow failed: %s\n", SDL_GetError());
++        mga2_renderer_fault("sdl3vk: SDL_CreateWindow failed: %s", SDL_GetError());
+         return 0;
+     }
+ 
+@@ -278,10 +290,11 @@ int sdl3vk_init(const char *title) {
+     }
+ 
+     if (!SDL_Vulkan_CreateSurface(s_win, s_inst, NULL, &s_surf)) {
+-        fprintf(stderr, "sdl3vk: SDL_Vulkan_CreateSurface failed: %s\n", SDL_GetError());
++        mga2_renderer_fault("sdl3vk: SDL_Vulkan_CreateSurface failed: %s", SDL_GetError());
+         return 0;
+     }
+ 
++    if (mga2_renderer_test_fails("vulkan-device")) return 0;
+     /* Physical device: first one with a graphics queue that can present to our surface. */
+     VkPhysicalDevice devs[16]; uint32_t nd = 16;
+     VK_TRY(vkEnumeratePhysicalDevices(s_inst, &nd, devs));
+@@ -297,7 +310,7 @@ int sdl3vk_init(const char *title) {
+             }
+         }
+     }
+-    if (!s_pdev) { fprintf(stderr, "sdl3vk: no usable Vulkan device\n"); return 0; }
++    if (!s_pdev) { mga2_renderer_fault("sdl3vk: no usable Vulkan device"); return 0; }
+     {
+         VkPhysicalDeviceProperties pp;
+         vkGetPhysicalDeviceProperties(s_pdev, &pp);
+@@ -367,7 +380,7 @@ int sdl3vk_init(const char *title) {
+     VK_TRY(vkAllocateMemory(s_dev, &mai, NULL, &s_fbimg_mem));
+     VK_TRY(vkBindImageMemory(s_dev, s_fbimg, s_fbimg_mem, 0));
+ 
+-    if (!create_swapchain()) return 0;
++    if (mga2_renderer_test_fails("vulkan-swapchain") || !create_swapchain()) return 0;
+ 
+     sr_sdl_pads_open_all(&s_pads);
+     s_pad = sr_sdl_pads_active(&s_pads);
+@@ -376,6 +389,14 @@ int sdl3vk_init(const char *title) {
+     return 1;
+ }
+ 
++int sdl3vk_init(const char *title) {
++    s_lost = 0;
++    if (start(title)) return 1;
++    mga2_renderer_fault("sdl3vk: the window could not be set up");
++    sdl3vk_shutdown();
++    return 0;
++}
++
+ void sdl3vk_set_title(const char *title) {
+     if (s_win && title) SDL_SetWindowTitle(s_win, title);
+ }
+@@ -483,6 +504,8 @@ static int present_common(VkImage src, int srcw, int srch, int do_upload) {
+     int quit = 0;
+     poll_input(&quit);
+     if (quit) return 0;
++    if (mga2_renderer_test_lost("vulkan-lost")) sdl3vk_note_result(VK_ERROR_DEVICE_LOST);
++    if (s_lost) return -2;
+ 
+     for (int attempt = 0; attempt < 2; attempt++) {
+         uint32_t idx = 0;
+@@ -493,6 +516,8 @@ static int present_common(VkImage src, int srcw, int srch, int do_upload) {
+             if (!create_swapchain()) return 1;   /* minimized: drop the frame, stay alive */
+             continue;
+         }
++        sdl3vk_note_result(ar);
++        if (s_lost) return -2;
+         if (ar != VK_SUCCESS) return 1;
+ 
+         VkCommandBufferBeginInfo bi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
+@@ -560,7 +585,12 @@ static int present_common(VkImage src, int srcw, int srch, int do_upload) {
+         si.pCommandBuffers = &s_cmd;
+         si.signalSemaphoreCount = 1;
+         si.pSignalSemaphores = &s_sem_done[idx];
+-        vkQueueSubmit(s_queue, 1, &si, s_fence);
++        VkResult sr = vkQueueSubmit(s_queue, 1, &si, s_fence);
++        sdl3vk_note_result(sr);
++        if (sr != VK_SUCCESS) {             /* the fence would never be signalled */
++            mga2_renderer_fault("sdl3vk: showing the picture failed: %d", (int)sr);
++            return -2;
++        }
+ 
+         VkPresentInfoKHR pi = { VK_STRUCTURE_TYPE_PRESENT_INFO_KHR };
+         pi.waitSemaphoreCount = 1;
+@@ -570,7 +600,9 @@ static int present_common(VkImage src, int srcw, int srch, int do_upload) {
+         pi.pImageIndices = &idx;
+         VkResult pr = vkQueuePresentKHR(s_queue, &pi);
+ 
+-        vkWaitForFences(s_dev, 1, &s_fence, VK_TRUE, UINT64_MAX);
++        sdl3vk_note_result(pr);
++        sdl3vk_note_result(vkWaitForFences(s_dev, 1, &s_fence, VK_TRUE, UINT64_MAX));
++        if (s_lost) return -2;
+         vkResetFences(s_dev, 1, &s_fence);
+ 
+         if (pr == VK_ERROR_OUT_OF_DATE_KHR || pr == VK_SUBOPTIMAL_KHR) {
+@@ -619,4 +651,24 @@ void sdl3vk_shutdown(void) {
+     sr_sdl_pads_close_all(&s_pads);
+     if (s_win)         SDL_DestroyWindow(s_win);
+     SDL_Quit();
++    s_fbimg = VK_NULL_HANDLE;               /* so that it can be started again */
++    s_fbimg_mem = s_staging_mem = VK_NULL_HANDLE;
++    s_staging = VK_NULL_HANDLE;
++    s_staging_map = NULL;
++    s_sem_acq = VK_NULL_HANDLE;
++    memset(s_sem_done, 0, sizeof(s_sem_done));
++    s_fence = VK_NULL_HANDLE;
++    s_pool = VK_NULL_HANDLE;
++    s_cmd = VK_NULL_HANDLE;
++    s_queue = VK_NULL_HANDLE;
++    s_dev = VK_NULL_HANDLE;
++    s_pdev = VK_NULL_HANDLE;
++    s_surf = VK_NULL_HANDLE;
++    s_debug_messenger = VK_NULL_HANDLE;
++    s_inst = VK_NULL_HANDLE;
++    s_win = NULL;
++    s_pad = NULL;
++    s_buttons = 0;
++    s_lx = s_ly = 128;
++    s_pad_present = 0;
+ }
+diff --git a/src/rt/gpu_sdl3vk/sdl3vk.h b/src/rt/gpu_sdl3vk/sdl3vk.h
+index 47feee8..c9f0979 100644
+--- a/src/rt/gpu_sdl3vk/sdl3vk.h
++++ b/src/rt/gpu_sdl3vk/sdl3vk.h
+@@ -50,6 +50,10 @@ int sdl3vk_get_vk(Sdl3VkInfo *out);
+ 
+ void sdl3vk_shutdown(void);
+ 
++/* Takes notice when a Vulkan call says that the device was lost, and whether one did. */
++void sdl3vk_note_result(int result);
++int  sdl3vk_device_lost(void);
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/src/rt/graphics_config.c b/src/rt/graphics_config.c
+index 351023a..adeab2c 100644
+--- a/src/rt/graphics_config.c
++++ b/src/rt/graphics_config.c
+@@ -573,6 +573,7 @@ int sr_graphics_config_init(void) {
+             return 0;
+         }
+         s_first_run = 1;
++        s_config.renderer = SR_GRAPHICS_RENDERER_AUTO;
+         s_initialized = 1;
+         if (sr_on_steam_deck()) {       /* 1440x816 is the first size above its 1280x800 screen */
+             s_config.internal_resolution = 3u;
+diff --git a/src/rt/gui.c b/src/rt/gui.c
+index 5cc94d9..064ad75 100644
+--- a/src/rt/gui.c
++++ b/src/rt/gui.c
+@@ -4,12 +4,14 @@
+ #ifdef _WIN32
+ #define _CRT_SECURE_NO_WARNINGS
+ #include "recomp.h"
++#include "renderer_start.h"
+ #include "graphics_config.h"
+ #include "graphics_settings.h"
+ #include "input_config.h"
+ #include "mouse_input.h"
+ #include "pointer_shape.h"
+ #include "input_settings.h"
++#include "window_mode.h"
+ #include "fps_counter.h"
+ #ifdef SR_SDL3VK
+ #include "gpu_sdl3vk/sdl3vk.h"
+@@ -51,6 +53,9 @@ static int      s_d3d12 = 0;
+ #if defined(SR_SDL3VK) || defined(SR_D3D12)
+ static const GeBackend *s_ge_backend;
+ #endif
++#ifdef SR_SDL3VK
++static int      s_no_sdl3vk;           /* its window failed in this start: not tried again */
++#endif
+ static HWND     s_hwnd;
+ static uint32_t *s_px;                 /* PSP_W*PSP_H BGRA for StretchDIBits */
+ static BITMAPINFO s_bmi;
+@@ -349,9 +354,33 @@ static void win_pointer_shape(HWND window, int height) {
+     cursor = made;
+ }
+ 
++/* The plain window over its whole screen, and back to where it was. */
++static int s_fullscreen;
++static void win_fullscreen(int on) {
++    static WINDOWPLACEMENT before = {sizeof(before)};
++    MONITORINFO screen = {sizeof(screen)};
++    LONG style = GetWindowLongA(s_hwnd, GWL_STYLE);
++    if (on == s_fullscreen) return;
++    if (on) {
++        if (!GetWindowPlacement(s_hwnd, &before) ||
++            !GetMonitorInfoA(MonitorFromWindow(s_hwnd, MONITOR_DEFAULTTONEAREST), &screen)) return;
++        SetWindowLongA(s_hwnd, GWL_STYLE, style & ~WS_OVERLAPPEDWINDOW);
++        SetWindowPos(s_hwnd, HWND_TOP, screen.rcMonitor.left, screen.rcMonitor.top,
++                     screen.rcMonitor.right - screen.rcMonitor.left,
++                     screen.rcMonitor.bottom - screen.rcMonitor.top, SWP_FRAMECHANGED);
++    } else {
++        SetWindowLongA(s_hwnd, GWL_STYLE, style | WS_OVERLAPPEDWINDOW);
++        SetWindowPlacement(s_hwnd, &before);
++        SetWindowPos(s_hwnd, NULL, 0, 0, 0, 0,
++                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
++    }
++    s_fullscreen = on;
++}
++
+ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
+     if (m == WM_CLOSE || m == WM_DESTROY) { PostQuitMessage(0); return 0; }
+     if (m == WM_KEYDOWN && w == VK_ESCAPE && !(l & 0x40000000) && !sr_input_typing()) { sr_input_escape(); return 0; }
++    if (m == WM_KEYDOWN && w == VK_F11 && !(l & 0x40000000) && !sr_input_typing()) { win_fullscreen(!s_fullscreen); return 0; }
+     if (m == WM_KEYDOWN) sr_input_note_device(SR_DEVICE_KEYBOARD, 0);
+     if (sr_input_typing() && (m == WM_KEYDOWN || m == WM_CHAR)) win_typed(h, m, w, l);
+     if (m >= WM_LBUTTONDOWN && m <= WM_XBUTTONDBLCLK)
+@@ -389,11 +418,173 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
+     return DefWindowProc(h, m, w, l);
+ }
+ 
++#ifdef SR_D3D12
++static int start_d3d12(const char *title) {
++    const char *video = getenv("SR_VIDEO");
++    if (video && strcmp(video, "gdi") == 0) {
++        mga2_renderer_fault("gui_init: SR_GPU=d3d12 cannot be combined with SR_VIDEO=gdi");
++        return 0;
++    }
++    if (!ged3d12_window_init(title)) {
++        mga2_renderer_fault("gui_init: D3D12 SDL3 window initialization failed");
++        return 0;
++    }
++    s_ge_backend = ged3d12_backend();
++    if (!s_ge_backend || !s_ge_backend->init || !s_ge_backend->init()) {
++        mga2_renderer_fault("gui_init: D3D12 GE backend initialization failed");
++        if (s_ge_backend && s_ge_backend->shutdown) s_ge_backend->shutdown();
++        else ged3d12_window_shutdown();
++        s_ge_backend = NULL;
++        return 0;
++    }
++    s_d3d12 = 1;
++    return 1;
++}
++#endif
++
++#ifdef SR_SDL3VK
++/* SDL3 and Vulkan show the picture of the software renderer too. */
++static int start_sdl3vk(const char *title, int with_backend) {
++    const char *video = getenv("SR_VIDEO");
++    if (video && strcmp(video, "gdi") == 0) {
++        if (with_backend)
++            mga2_renderer_fault("gui_init: SR_GPU=vk cannot be combined with SR_VIDEO=gdi");
++        return 0;
++    }
++    if (!sdl3vk_init(title)) {
++        s_no_sdl3vk = 1;
++        return 0;
++    }
++    s_px = (uint32_t *)malloc(PSP_W * PSP_H * 4);
++    if (!s_px) {
++        mga2_renderer_fault("gui_init: framebuffer conversion buffer allocation failed");
++        sdl3vk_shutdown();
++        return 0;
++    }
++    if (with_backend) {
++        s_ge_backend = gegpu_backend();
++        if (!s_ge_backend || !s_ge_backend->init || !s_ge_backend->init()) {
++            mga2_renderer_fault("gui_init: Vulkan GE backend initialization failed");
++            if (s_ge_backend && s_ge_backend->shutdown) s_ge_backend->shutdown();
++            sdl3vk_shutdown();
++            free(s_px);
++            s_px = NULL;
++            s_ge_backend = NULL;
++            return 0;
++        }
++    }
++    s_sdl3 = 1;
++    return 1;
++}
++#endif
++
++/* The software renderer without SDL3 and Vulkan. */
++static int start_gdi(const char *title) {
++    if (mga2_renderer_test_fails("software-window")) return 0;
++    WNDCLASSA wc = {0};
++    wc.lpfnWndProc = wndproc;
++    wc.hInstance = GetModuleHandleA(0);
++    wc.lpszClassName = "psp_recomp";
++    wc.hCursor = LoadCursor(0, IDC_ARROW);
++    RegisterClassA(&wc);
++    RECT r = {0, 0, PSP_W * 2, PSP_H * 2};
++    AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
++    s_hwnd = CreateWindowA("psp_recomp", title ? title : "PSP Recomp",
++        WS_OVERLAPPEDWINDOW | WS_VISIBLE, CW_USEDEFAULT, CW_USEDEFAULT,
++        r.right - r.left, r.bottom - r.top, 0, 0, GetModuleHandleA(0), 0);
++    s_px = (uint32_t *)malloc(PSP_W * PSP_H * 4);
++    if (!s_hwnd || !s_px) {
++        mga2_renderer_fault("gui_init: GDI window initialization failed");
++        if (s_hwnd) DestroyWindow(s_hwnd);
++        s_hwnd = NULL;
++        free(s_px);
++        s_px = NULL;
++        return 0;
++    }
++    s_bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
++    s_bmi.bmiHeader.biWidth = PSP_W;
++    s_bmi.bmiHeader.biHeight = -PSP_H;          /* top-down */
++    s_bmi.bmiHeader.biPlanes = 1;
++    s_bmi.bmiHeader.biBitCount = 32;
++    s_bmi.bmiHeader.biCompression = BI_RGB;
++    pad_init();                            /* XInput / DirectInput controllers */
++    s_fullscreen = 0;
++    win_fullscreen(sr_start_fullscreen());
++    return 1;
++}
++
++/* A renderer that fails has cleaned up after itself, so another can be tried. */
++static int start_renderer(int renderer, const char *title) {
++    const SrGraphicsConfig *graphics = sr_graphics_config_get();
++    int started = 0;
++    if (renderer == SR_GRAPHICS_RENDERER_D3D12) {
++#ifdef SR_D3D12
++        started = start_d3d12(title);
++#else
++        mga2_renderer_fault("gui_init: SR_GPU=d3d12 is not available in this build");
++#endif
++    } else if (renderer == SR_GRAPHICS_RENDERER_VULKAN) {
++#ifdef SR_SDL3VK
++        started = start_sdl3vk(title, 1);
++#else
++        mga2_renderer_fault("gui_init: SR_GPU=vk is not available in this build");
++#endif
++    } else {
++#ifdef SR_SDL3VK
++        started = !s_no_sdl3vk && start_sdl3vk(title, 0);
++        if (!started) fprintf(stderr, "gui_init: SDL3/Vulkan not used; falling back to GDI\n");
++#endif
++        if (!started) started = start_gdi(title);
++        if (started && graphics && graphics->outlines == SR_GRAPHICS_OUTLINES_SHARPER)
++            fprintf(stderr, "gui_init: sharper outlines need the D3D12 or Vulkan renderer; "
++                            "the original ones are used\n");
++    }
++    if (!started) return 0;
++#if defined(SR_SDL3VK) || defined(SR_D3D12)
++    const GeBackend *backend = s_ge_backend;
++#else
++    const GeBackend *backend = NULL;
++#endif
++    if (backend) ge_set_backend(backend);
++    QueryPerformanceFrequency(&s_freq);
++    QueryPerformanceCounter(&s_last);
++    s_on = 1;
++    fprintf(stderr, "gui_init: GE backend %s\n", backend ? backend->name : "sw");
++    return 1;
++}
++
++/* The one that was chosen, or for Automatic the first that starts. */
++static int start_choice(int choice, const char *title) {
++    int order[3], with_d3d12 = 0, with_vulkan = 0;
++#ifdef SR_D3D12
++    with_d3d12 = 1;
++#endif
++#ifdef SR_SDL3VK
++    with_vulkan = 1;
++#endif
++    int count = mga2_renderer_order(choice, with_d3d12, with_vulkan, order);
++#ifdef SR_SDL3VK
++    s_no_sdl3vk = 0;
++#endif
++    for (int i = 0; i < count; i++) {
++        mga2_renderer_clear_fault();
++        if (start_renderer(order[i], title)) {
++            if (i) mga2_renderer_fell_back(order[i]);
++            return 1;
++        }
++        const char *why = mga2_renderer_last_fault();
++        fprintf(stderr, "gui_init: %s could not start: %s\n",
++                mga2_renderer_title(order[i]), why ? why : "no reason given");
++        if (i + 1 < count)
++            fprintf(stderr, "gui_init: trying %s\n", mga2_renderer_title(order[i + 1]));
++    }
++    return 0;
++}
++
+ int gui_init(const char *title) {
+     const SrGraphicsConfig *graphics;
+     const char *environment;
+-    const char *requested;
+-    int explicit_gpu;
++    int choice = SR_GRAPHICS_RENDERER_AUTO;
+     snprintf(
+         s_window_title, sizeof(s_window_title), "%s",
+         title && title[0] ? title : "PSP Recomp");
+@@ -431,168 +622,39 @@ int gui_init(const char *title) {
+     }
+     graphics = sr_graphics_config_get();
+     environment = getenv("SR_GPU");
+-    requested = environment;
+-    explicit_gpu = requested && requested[0];
+-    if (!explicit_gpu && graphics &&
+-        graphics->renderer != SR_GRAPHICS_RENDERER_AUTO) {
+-        requested = sr_graphics_renderer_name(graphics->renderer);
+-        explicit_gpu = requested && requested[0];
+-    }
+-    int want_vk = 0;
+-    int want_d3d12 = 0;
+-    if (explicit_gpu) {
+-        if (strcmp(requested, "vk") == 0) {
+-            want_vk = 1;
+-        } else if (strcmp(requested, "sw") == 0) {
+-            want_vk = 0;
+-        } else if (strcmp(requested, "d3d12") == 0) {
+-            want_d3d12 = 1;
+-        } else {
++    if (environment && environment[0]) {
++        if (strcmp(environment, "vk") == 0) {
++            choice = SR_GRAPHICS_RENDERER_VULKAN;
++        } else if (strcmp(environment, "sw") == 0) {
++            choice = SR_GRAPHICS_RENDERER_SOFTWARE;
++        } else if (strcmp(environment, "d3d12") == 0) {
++            choice = SR_GRAPHICS_RENDERER_D3D12;
++        } else if (strcmp(environment, "auto") != 0) {
+             fprintf(
+                 stderr,
+                 "gui_init: invalid renderer %s "
+-                "(expected d3d12, vk, or sw)\n",
+-                requested);
++                "(expected auto, d3d12, vk, or sw)\n",
++                environment);
+             return 0;
+         }
++    } else if (graphics && graphics->renderer != SR_GRAPHICS_RENDERER_AUTO) {
++        choice = graphics->renderer;
+     } else {
+         const char *legacy = getenv("SR_GPU_GE");
+-        if (legacy) {
+-            want_vk = legacy[0] && strcmp(legacy, "0") != 0;
+-#ifdef SR_D3D12
+-        } else {
+-            want_d3d12 = 1;
+-#endif
++        if (legacy)
++            choice = legacy[0] && strcmp(legacy, "0") != 0
++                ? SR_GRAPHICS_RENDERER_VULKAN : SR_GRAPHICS_RENDERER_SOFTWARE;
++    }
++
++    while (!start_choice(choice, title)) {
++        int answer = mga2_renderer_ask(choice, mga2_renderer_last_fault());
++        if (answer == MGA2_START_CLOSE) return 0;
++        choice = SR_GRAPHICS_RENDERER_AUTO;         /* this once: nothing is saved */
++        if (answer == MGA2_START_SETTINGS) {
++            if (sr_graphics_settings_show(SR_GAME_TITLE " Graphics") <= 0) return 0;
++            choice = sr_graphics_config_get()->renderer;
+         }
+     }
+-    if (graphics &&
+-        graphics->outlines == SR_GRAPHICS_OUTLINES_SHARPER &&
+-        !want_d3d12 && !want_vk) {
+-        fprintf(
+-            stderr,
+-            "gui_init: sharper outlines require the D3D12 or Vulkan renderer\n");
+-        return 0;
+-    }
+-
+-#ifdef SR_D3D12
+-    if (want_d3d12) {
+-        const char *video = getenv("SR_VIDEO");
+-        if (video && strcmp(video, "gdi") == 0) {
+-            fprintf(stderr, "gui_init: SR_GPU=d3d12 cannot be combined with SR_VIDEO=gdi\n");
+-            return 0;
+-        }
+-        if (!ged3d12_window_init(title)) {
+-            fprintf(stderr, "gui_init: D3D12 SDL3 window initialization failed\n");
+-            return 0;
+-        }
+-        s_ge_backend = ged3d12_backend();
+-        if (!s_ge_backend || !s_ge_backend->init || !s_ge_backend->init()) {
+-            fprintf(stderr, "gui_init: D3D12 GE backend initialization failed\n");
+-            if (s_ge_backend && s_ge_backend->shutdown) s_ge_backend->shutdown();
+-            else ged3d12_window_shutdown();
+-            s_ge_backend = NULL;
+-            return 0;
+-        }
+-        ge_set_backend(s_ge_backend);
+-        s_d3d12 = 1;
+-        QueryPerformanceFrequency(&s_freq);
+-        QueryPerformanceCounter(&s_last);
+-        s_on = 1;
+-        fprintf(stderr, "gui_init: GE backend %s\n", s_ge_backend->name);
+-        return 1;
+-    }
+-#else
+-    if (want_d3d12) {
+-        fprintf(stderr, "gui_init: SR_GPU=d3d12 is not available in this build\n");
+-        return 0;
+-    }
+-#endif
+-
+-#ifdef SR_SDL3VK
+-    /* SDL3+Vulkan presentation remains the default in this build even for SR_GPU=sw.
+-     * SR_VIDEO=gdi is retained as a legacy presenter override. */
+-    {
+-        const char *v = getenv("SR_VIDEO");
+-        if (want_vk && v && strcmp(v, "gdi") == 0) {
+-            fprintf(stderr, "gui_init: SR_GPU=vk cannot be combined with SR_VIDEO=gdi\n");
+-            return 0;
+-        }
+-        if (!v || strcmp(v, "gdi") != 0) {
+-            if (sdl3vk_init(title)) {
+-                s_sdl3 = 1;
+-                s_px = (uint32_t *)malloc(PSP_W * PSP_H * 4);
+-                if (!s_px) {
+-                    fprintf(stderr, "gui_init: framebuffer conversion buffer allocation failed\n");
+-                    sdl3vk_shutdown();
+-                    s_sdl3 = 0;
+-                    return 0;
+-                }
+-                QueryPerformanceFrequency(&s_freq);
+-                QueryPerformanceCounter(&s_last);
+-                s_on = 1;
+-                if (want_vk) {
+-                    s_ge_backend = gegpu_backend();
+-                    if (!s_ge_backend || !s_ge_backend->init || !s_ge_backend->init()) {
+-                        fprintf(stderr, "gui_init: Vulkan GE backend initialization failed\n");
+-                        if (s_ge_backend && s_ge_backend->shutdown)
+-                            s_ge_backend->shutdown();
+-                        sdl3vk_shutdown();
+-                        s_sdl3 = 0;
+-                        s_on = 0;
+-                        free(s_px);
+-                        s_px = NULL;
+-                        s_ge_backend = NULL;
+-                        return 0;
+-                    }
+-                    ge_set_backend(s_ge_backend);
+-                }
+-                fprintf(stderr, "gui_init: GE backend %s\n",
+-                        s_ge_backend ? s_ge_backend->name : "sw");
+-                return 1;
+-            }
+-            if (want_vk) {
+-                fprintf(stderr, "gui_init: SR_GPU=vk requires a working SDL3/Vulkan presenter\n");
+-                return 0;
+-            }
+-            fprintf(stderr, "gui_init: SDL3/Vulkan init failed; falling back to GDI\n");
+-        }
+-    }
+-#else
+-    if (want_vk) {
+-        fprintf(stderr, "gui_init: SR_GPU=vk is not available in this build\n");
+-        return 0;
+-    }
+-#endif
+-    WNDCLASSA wc = {0};
+-    wc.lpfnWndProc = wndproc;
+-    wc.hInstance = GetModuleHandleA(0);
+-    wc.lpszClassName = "psp_recomp";
+-    wc.hCursor = LoadCursor(0, IDC_ARROW);
+-    RegisterClassA(&wc);
+-    RECT r = {0, 0, PSP_W * 2, PSP_H * 2};
+-    AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
+-    s_hwnd = CreateWindowA("psp_recomp", title ? title : "PSP Recomp",
+-        WS_OVERLAPPEDWINDOW | WS_VISIBLE, CW_USEDEFAULT, CW_USEDEFAULT,
+-        r.right - r.left, r.bottom - r.top, 0, 0, GetModuleHandleA(0), 0);
+-    s_px = (uint32_t *)malloc(PSP_W * PSP_H * 4);
+-    if (!s_hwnd || !s_px) {
+-        fprintf(stderr, "gui_init: GDI window initialization failed\n");
+-        if (s_hwnd) DestroyWindow(s_hwnd);
+-        free(s_px);
+-        s_px = NULL;
+-        return 0;
+-    }
+-    s_bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+-    s_bmi.bmiHeader.biWidth = PSP_W;
+-    s_bmi.bmiHeader.biHeight = -PSP_H;          /* top-down */
+-    s_bmi.bmiHeader.biPlanes = 1;
+-    s_bmi.bmiHeader.biBitCount = 32;
+-    s_bmi.bmiHeader.biCompression = BI_RGB;
+-    QueryPerformanceFrequency(&s_freq);
+-    QueryPerformanceCounter(&s_last);
+-    s_on = 1;
+-    pad_init();                            /* XInput / DirectInput controllers */
+-    fprintf(stderr, "gui_init: GE backend sw\n");
+     return 1;
+ }
+ 
+@@ -770,10 +832,12 @@ void gui_present(uint32_t fbaddr, int fmt, uint32_t stride) {
+     if (s_d3d12) {
+         int shown = s_ge_backend->present(fbaddr, fmt, stride);
+         if (shown < 0) {
++            int lost = ged3d12_device_lost();
+             fprintf(stderr, "gui_present: D3D12 backend failed\n");
+             if (s_ge_backend->shutdown) s_ge_backend->shutdown();
+             ge_set_backend(NULL);
+             s_ge_backend = NULL;
++            if (lost) mga2_renderer_lost(SR_GRAPHICS_RENDERER_D3D12);
+             _Exit(2);
+         }
+         if (shown == 0) {
+@@ -795,18 +859,22 @@ void gui_present(uint32_t fbaddr, int fmt, uint32_t stride) {
+          * to the guest-VRAM convert for CPU-written frames (movies) or pure software GE. */
+         int shown = s_ge_backend && s_ge_backend->present
+             ? s_ge_backend->present(fbaddr, fmt, stride) : -1;
+-        if (shown < -1) {
++        if (shown == -1) {
++            convert_fb(fbaddr, fmt, stride);
++            shown = sdl3vk_present_rgba(s_px);
++        }
++        if (shown < 0) {
++            int lost = sdl3vk_device_lost();
++            int renderer = s_ge_backend ? SR_GRAPHICS_RENDERER_VULKAN
++                                        : SR_GRAPHICS_RENDERER_SOFTWARE;
+             fprintf(stderr, "gui_present: Vulkan backend failed\n");
+             if (s_ge_backend && s_ge_backend->shutdown) s_ge_backend->shutdown();
+             ge_set_backend(NULL);
+             s_ge_backend = NULL;
+             sdl3vk_shutdown();
++            if (lost) mga2_renderer_lost(renderer);
+             _Exit(2);
+         }
+-        if (shown == -1) {
+-            convert_fb(fbaddr, fmt, stride);
+-            shown = sdl3vk_present_rgba(s_px);
+-        }
+         if (shown == 0) {
+             if (s_ge_backend && s_ge_backend->shutdown) s_ge_backend->shutdown();
+             ge_set_backend(NULL);
+@@ -828,6 +896,9 @@ void gui_present(uint32_t fbaddr, int fmt, uint32_t stride) {
+         DispatchMessageA(&msg);
+     }
+     if (sr_window_take_quit()) _Exit(0);
++    int fullscreen = sr_window_take_fullscreen();
++    if (fullscreen >= 0) win_fullscreen(fullscreen);
++    sr_window_note_fullscreen(s_fullscreen);
+     {       /* wait while another window is in use, once ours has been */
+         static int been;
+         const SrGraphicsConfig *config = sr_graphics_config_get();
+diff --git a/src/rt/window_mode.h b/src/rt/window_mode.h
+index 3ac1552..9e0b1f8 100644
+--- a/src/rt/window_mode.h
++++ b/src/rt/window_mode.h
+@@ -11,7 +11,7 @@
+ 
+ /* SR_FULLSCREEN=1 or 0 decides. Otherwise the window starts full screen
+  * on a Steam Deck, when the settings say so, or when RecompLauncher runs in Big Picture mode (RECOMPLAUNCHER_MODE=bigpicture). F11 toggles
+- * it in the D3D12 and Vulkan backends. */
++ * it. */
+ static inline int sr_start_fullscreen(void) {
+     static const char bigpicture[] = "bigpicture";
+     const char *value = getenv("SR_FULLSCREEN");

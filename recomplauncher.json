@@ -2,7 +2,7 @@
   "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
   "format": 1,
   "name": "Metal Gear Acid 2",
-  "repo": "Tzeentchnet/MetalGearAcid2-Recomp",
+  "repo": "RecklessRonin/MetalGearAcid2-Recomp",
   "inputs": [
     {
       "id": "game",

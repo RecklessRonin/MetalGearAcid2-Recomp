@@ -39,6 +39,13 @@ int main(void) {
         !sr_graphics_config_parse(
             &config, "outlines=smooth\n", error, sizeof(error)) &&
         strstr(error, "expected original, sharper, or off") != NULL);
+    check("volume and full screen",
+        sr_graphics_config_parse(
+            &config, "volume=30\nfullscreen=on\n", error, sizeof(error)) &&
+        config.volume == 30 && config.fullscreen == 1);
+    check("reject loud volume",
+        !sr_graphics_config_parse(
+            &config, "volume=101\n", error, sizeof(error)));
     check("reject duplicate mode",
         !sr_graphics_config_parse(
             &config, "outlines=off\noutlines=original\n",

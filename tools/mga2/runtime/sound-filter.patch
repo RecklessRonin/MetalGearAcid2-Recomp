@@ -1,0 +1,27 @@
+diff --git a/src/rt/hle.c b/src/rt/hle.c
+index 3461692..c784ed8 100644
+--- a/src/rt/hle.c
++++ b/src/rt/hle.c
+@@ -2795,6 +2795,12 @@ static uint32_t h_AudioSetChannelDataLen(CpuState *s) {
+  * behind (voice lagging subtitles) and underran (crackle). Waiting for an empty queue has the
+  * same underrun: the producer only wakes after XAudio2 consumes the final submitted block. */
+ 
++/* A game can define SR_SOUND_FILTER as the name of a function that may change the samples, but
++ * not how many there are, on their way out. */
++#ifdef SR_SOUND_FILTER
++void SR_SOUND_FILTER(int channel, int16_t *stereo, int frames);
++#endif
++
+ static uint32_t audio_output(CpuState *s, uint32_t ch, uint32_t buf, int voll, int volr) {
+     uint32_t n = ch < 9 ? s_audio_len[ch] : 1024;
+     if (buf && n > 0 && n <= 65536) {
+@@ -2804,6 +2810,9 @@ static uint32_t audio_output(CpuState *s, uint32_t ch, uint32_t buf, int voll, i
+             if (mono) { int16_t v = (int16_t)MEM_R16(buf + i * 2); lr[i*2] = v; lr[i*2+1] = v; }
+             else { lr[i*2] = (int16_t)MEM_R16(buf + i * 4); lr[i*2+1] = (int16_t)MEM_R16(buf + i * 4 + 2); }
+         }
++#ifdef SR_SOUND_FILTER
++        SR_SOUND_FILTER((int)ch, lr, (int)n);
++#endif
+         sr_audio_push((int)ch, lr, (int)n, voll, volr);
+     }
+     int q = sr_audio_queued((int)ch);

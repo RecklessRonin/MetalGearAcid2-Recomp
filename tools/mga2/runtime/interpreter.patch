@@ -1,0 +1,12 @@
+diff --git a/src/ref/interp.cpp b/src/ref/interp.cpp
+index 1cb6279..d4b7082 100644
+--- a/src/ref/interp.cpp
++++ b/src/ref/interp.cpp
+@@ -483,6 +483,7 @@ static StopReason Execute(CpuState *s, Memory *mem, uint32_t op) {
+ 			}
+ 			return StopReason::kUnimplemented;
+ 		}
++		case 0x2F: return StopReason::kRunning;  // cache: nothing to do, memory is coherent here
+ 		case 0x31: s->fi[Rt(op)] = mem->Read32(s->r[Rs(op)] + SImm(op)); return StopReason::kRunning; // lwc1
+ 		case 0x32: {  // lv.s
+ 			uint8_t index[1];

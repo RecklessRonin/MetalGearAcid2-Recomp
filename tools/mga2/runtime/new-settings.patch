@@ -1,0 +1,122 @@
+diff --git a/src/rt/graphics_config.c b/src/rt/graphics_config.c
+index 56ad344..4954700 100644
+--- a/src/rt/graphics_config.c
++++ b/src/rt/graphics_config.c
+@@ -9,6 +9,7 @@
+ #include <ctype.h>
+ #include <errno.h>
+ #include <io.h>
++#include <stddef.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+@@ -92,6 +93,31 @@ const char *const sr_graphics_place_names[SR_GRAPHICS_PLACES] = {
+     "place_labels", "place_cards", "place_menu",
+ };
+ 
++/* Settings that are only on or off, by name. New ones need no more than a line here. */
++static const struct { const char *name; size_t at; uint32_t standard; } s_switches[] = {
++    {"pause_unfocused", offsetof(SrGraphicsConfig, pause_unfocused), 1},
++    {"title_films", offsetof(SrGraphicsConfig, title_films), 0},
++    {"calm_flashing", offsetof(SrGraphicsConfig, calm_flashing), 1},
++    {"soft_boxes", offsetof(SrGraphicsConfig, soft_boxes), 1},
++};
++#define SWITCHES (int)(sizeof(s_switches) / sizeof(s_switches[0]))
++
++static uint32_t *switch_at(const SrGraphicsConfig *config, int index) {
++    return (uint32_t *)((char *)config + s_switches[index].at);
++}
++
++static int switch_index(const char *name) {
++    for (int i = 0; i < SWITCHES; i++)
++        if (text_equal(name, s_switches[i].name)) return i;
++    return -1;
++}
++
++static int switches_valid(const SrGraphicsConfig *config) {
++    for (int i = 0; i < SWITCHES; i++)
++        if (*switch_at(config, i) > 1u) return 0;
++    return 1;
++}
++
+ static int place_index(const char *name) {
+     for (int i = 0; i < SR_GRAPHICS_PLACES; i++)
+         if (text_equal(name, sr_graphics_place_names[i])) return i;
+@@ -124,6 +150,7 @@ void sr_graphics_config_defaults(SrGraphicsConfig *config) {
+     config->smooth_text = 0u;
+     config->ultrawide = 1u;
+     config->autosave = 1u;
++    for (int i = 0; i < SWITCHES; i++) *switch_at(config, i) = s_switches[i].standard;
+     for (int i = 0; i < SR_GRAPHICS_PLACES; i++) {
+         config->places[i].x = config->places[i].y = 0;
+         config->places[i].size = 100;
+@@ -160,7 +187,7 @@ const char *sr_graphics_outlines_name(int outlines) {
+ int sr_graphics_config_parse(
+     SrGraphicsConfig *config, const char *text,
+     char *error, size_t error_size) {
+-    unsigned seen = 0;
++    unsigned seen = 0, seen_switches = 0;
+     int line_number = 0;
+     const char *cursor = text;
+ 
+@@ -426,6 +453,17 @@ int sr_graphics_config_parse(
+             }
+             seen |= setting;
+             *chosen = (uint32_t)parsed;
++        } else if (switch_index(name) >= 0) {
++            int index = switch_index(name), parsed = toggle_from_name(value);
++            if (parsed < 0 || (seen_switches & 1u << index)) {
++                set_error(
++                    error, error_size, line_number,
++                    parsed < 0 ? "expected off or on" : "duplicate setting",
++                    parsed < 0 ? value : name);
++                return 0;
++            }
++            seen_switches |= 1u << index;
++            *switch_at(config, index) = (uint32_t)parsed;
+         } else if (place_index(name) >= 0) {
+             int index = place_index(name), end = 0;
+             SrGraphicsPlace place;
+@@ -623,7 +661,7 @@ int sr_graphics_config_save(
+         config->hide_buttons > 1u ||
+         config->smooth_surfaces > 1u || config->smooth_video > 1u ||
+         config->smooth_text > 1u || config->autosave > 1u ||
+-        config->ultrawide > 1u) {
++        config->ultrawide > 1u || !switches_valid(config)) {
+         set_error(
+             error, error_size, 0,
+             "graphics config contains invalid values", NULL);
+@@ -653,7 +691,7 @@ int sr_graphics_config_save(
+     }
+     ok = fprintf(
+             file,
+-        "# PSP recomp graphics config v13\n"
++        "# PSP recomp graphics config v14\n"
+         "renderer = %s\n"
+         "internal_resolution = %u\n"
+         "texture_scale = %u\n"
+@@ -688,6 +726,9 @@ int sr_graphics_config_save(
+         config->smooth_text ? "on" : "off",
+         config->autosave ? "on" : "off",
+         config->ultrawide ? "on" : "off") > 0;
++    for (int i = 0; ok && i < SWITCHES; i++)
++        ok = fprintf(file, "%s = %s\n", s_switches[i].name,
++                     *switch_at(config, i) ? "on" : "off") > 0;
+     for (int i = 0; ok && i < SR_GRAPHICS_PLACES; i++) {
+         const SrGraphicsPlace *place = &config->places[i];
+         if (place->x || place->y || place->size != 100)     /* only what was changed */
+diff --git a/src/rt/graphics_config.h b/src/rt/graphics_config.h
+index dd8f813..c58fc10 100644
+--- a/src/rt/graphics_config.h
++++ b/src/rt/graphics_config.h
+@@ -60,6 +60,10 @@ typedef struct SrGraphicsConfig {
+     uint32_t autosave;          /* keep a save of its own at the safe points */
+     SrGraphicsPlace places[SR_GRAPHICS_PLACES];
+     uint32_t ultrawide;         /* more of the scene on screens wider than 16:9 */
++    uint32_t pause_unfocused;   /* wait while another window is in use */
++    uint32_t title_films;       /* films that play by themselves at the title */
++    uint32_t calm_flashing;     /* what blinks to be noticed does so slowly */
++    uint32_t soft_boxes;        /* a plain edge around text boxes */
+ } SrGraphicsConfig;
+ 
+ void sr_graphics_config_defaults(SrGraphicsConfig *config);

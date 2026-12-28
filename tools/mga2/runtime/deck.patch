@@ -1,0 +1,237 @@
+diff --git a/src/rt/driver.c b/src/rt/driver.c
+index 0bfc4ac..164346f 100644
+--- a/src/rt/driver.c
++++ b/src/rt/driver.c
+@@ -45,6 +45,7 @@ void SR_MODULE_POLICY_INIT(void);
+  * the process with nothing in the log. Maps a faulting address inside the guest arena back
+  * to its guest address. */
+ #include "crash_report.h"
++#include "easy_start.h"
+ 
+ static LONG WINAPI sr_crash_filter(EXCEPTION_POINTERS *ep) {
+     EXCEPTION_RECORD *er = ep->ExceptionRecord;
+@@ -194,6 +195,13 @@ int main(int argc, char **argv) {
+ 
+     SetUnhandledExceptionFilter(sr_crash_filter);
+ 
++    const char *first = mga2_easy_start(argc > 1 ? argv[1] : NULL);
++    char *started[] = {argv[0], (char *)first, NULL};
++    if (argc < 2) {
++        argc = 2;
++        argv = started;
++    }
++
+     for (int i = 1; i < argc; i++) {
+         if (strcmp(argv[i], "--extract-music") == 0)
+             return mga2_music_export(i + 1 < argc ? argv[i + 1] : NULL);
+@@ -252,8 +260,9 @@ int main(int argc, char **argv) {
+             if (!sr_startup_validate()) {
+                 MessageBoxA(
+                     NULL,
+-                    "The supported game ISO could not be validated. "
+-                    "Set PSP_ISO to your disc image and try again.",
++                    "The game's disc image was not found, or it is not the supported one.\n\n"
++                    "Put your own Metal Gear Acid 2 (USA) ISO in the same folder as mga2.exe "
++                    "and start the game again.",
+                     "Cannot Launch Game",
+                     MB_OK | MB_ICONERROR);
+                 return 2;
+diff --git a/src/rt/graphics_config.c b/src/rt/graphics_config.c
+index 1736d23..dcd052e 100644
+--- a/src/rt/graphics_config.c
++++ b/src/rt/graphics_config.c
+@@ -4,6 +4,7 @@
+ #include "graphics_config.h"
+ 
+ #include "settings_path.h"
++#include "steam_deck.h"
+ 
+ #include <ctype.h>
+ #include <errno.h>
+@@ -525,6 +526,10 @@ int sr_graphics_config_init(void) {
+         }
+         s_first_run = 1;
+         s_initialized = 1;
++        if (sr_on_steam_deck()) {       /* 1440x816 is the first size above its 1280x800 screen */
++            s_config.internal_resolution = 3u;
++            s_config.fullscreen = 1u;
++        }
+         fprintf(
+             stderr, "graphics: first run; settings will be written to %s\n",
+             s_config_path);
+diff --git a/src/rt/h264_mf.c b/src/rt/h264_mf.c
+index 07a85ea..7a3d76b 100644
+--- a/src/rt/h264_mf.c
++++ b/src/rt/h264_mf.c
+@@ -608,6 +608,13 @@ int sr_h264_audio_frame(
+     return (int)payload;
+ }
+ 
++static int film_failed(Dec *d) {
++    d->failed = 1;
++    fprintf(stderr, "h264: this film cannot be decoded after %u pictures, so it stays black\n",
++            (unsigned)d->returnedFrames);
++    return -1;
++}
++
+ /* Decode the next frame into dst (host pointer to the guest video buffer). eos != 0 once the
+  * game has fed the whole movie, so the MFT gets drained for the last buffered frames.
+  * Returns 1 if a frame was written, 0 if none is available yet, -1 if decoding failed. */
+@@ -618,10 +625,10 @@ int sr_h264_frame(int id, int eos, uint8_t *dst, int frameWidth, int pixelMode)
+     for (int guard = 0; guard < 4096; guard++) {
+         int r = pump_out(d, dst, frameWidth, pixelMode);
+         if (r > 0) return 1;
+-        if (r < 0) { d->failed = 1; return -1; }
++        if (r < 0) return film_failed(d);
+         if (d->esPos < d->esLen) {
+             int f = feed_one(d, eos);
+-            if (f < 0) { d->failed = 1; return -1; }
++            if (f < 0) return film_failed(d);
+             if (f == 0) return 0;           /* MFT full but no output: shouldn't happen */
+         } else if (eos && !d->drained) {
+             d->drained = 1;
+diff --git a/src/rt/input_config.c b/src/rt/input_config.c
+index 9d5d33c..5a8aa9f 100644
+--- a/src/rt/input_config.c
++++ b/src/rt/input_config.c
+@@ -1355,6 +1355,8 @@ float sr_input_right_stick_x(void) {
+ }
+ 
+ static int s_right_stick_button;
++static int s_left_stick_button;
++static int s_quit_asked;
+ static int s_fullscreen_asked = -1;
+ static int s_fullscreen = -1;
+ 
+@@ -1362,13 +1364,33 @@ void sr_input_note_right_stick_button(int down) {
+     s_right_stick_button = down;
+ }
+ 
+-int sr_input_right_stick_button(void) {
++void sr_input_note_left_stick_button(int down) {
++    s_left_stick_button = down;
++}
++
++static int pad_button_bound(int button) {
+     for (int action = 0; action < SR_INPUT_ACTIONS; action++) {
+         const SrInputBinding *binding = &s_config.gamepad[action];
+         for (int i = 0; i < binding->count; i++)
+-            if (binding->values[i] == SR_PAD_RIGHT_STICK) return 0;
++            if (binding->values[i] == button) return 1;
+     }
+-    return s_right_stick_button;
++    return 0;
++}
++
++int sr_input_right_stick_button(void) {
++    return !pad_button_bound(SR_PAD_RIGHT_STICK) && s_right_stick_button;
++}
++
++int sr_input_left_stick_button(void) {
++    return !pad_button_bound(SR_PAD_LEFT_STICK) && s_left_stick_button;
++}
++
++void sr_window_ask_quit(void) { s_quit_asked = 1; }
++
++int sr_window_take_quit(void) {
++    int asked = s_quit_asked;
++    s_quit_asked = 0;
++    return asked;
+ }
+ 
+ void sr_window_ask_fullscreen(int fullscreen) { s_fullscreen_asked = fullscreen != 0; }
+@@ -1384,6 +1406,7 @@ int sr_window_fullscreen(void) { return s_fullscreen; }
+ 
+ void sr_input_gamepad_disconnected(void) {
+     s_right_stick_button = 0;
++    s_left_stick_button = 0;
+     s_right_stick_x = 0;
+     memset(&s_twin_stick_state, 0, sizeof(s_twin_stick_state));
+ }
+diff --git a/src/rt/input_config.h b/src/rt/input_config.h
+index 7b21e7e..647db3c 100644
+--- a/src/rt/input_config.h
++++ b/src/rt/input_config.h
+@@ -199,6 +199,12 @@ float sr_input_right_stick_x(void);
+ /* The right stick pressed in opens the options menu, unless it is bound to a button. */
+ void sr_input_note_right_stick_button(int down);
+ int sr_input_right_stick_button(void);
++/* The left stick held in speeds the game up, unless it is bound to a button. */
++void sr_input_note_left_stick_button(int down);
++int sr_input_left_stick_button(void);
++/* Close the game as if its window was closed. */
++void sr_window_ask_quit(void);
++int sr_window_take_quit(void);
+ /* Full screen, asked for from outside the window's own code. -1 while nothing is asked. */
+ void sr_window_ask_fullscreen(int fullscreen);
+ int sr_window_take_fullscreen(void);
+diff --git a/src/rt/input_sdl.h b/src/rt/input_sdl.h
+index d6b59c0..786ab14 100644
+--- a/src/rt/input_sdl.h
++++ b/src/rt/input_sdl.h
+@@ -175,9 +175,16 @@ static inline void sr_sdl_options_update(SDL_Window *window, const SrSdlPads *pa
+         SDL_Log("full screen: %s", SDL_GetError());
+     sr_window_note_fullscreen(now);
+     sr_sdl_rumble_update(window, pads);
+-    if (pad)
++    if (sr_window_take_quit()) {
++        SDL_Event quit = {.type = SDL_EVENT_QUIT};
++        SDL_PushEvent(&quit);
++    }
++    if (pad) {
+         sr_input_note_right_stick_button(
+             SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_RIGHT_STICK));
++        sr_input_note_left_stick_button(
++            SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_LEFT_STICK));
++    }
+ }
+ 
+ static inline int sr_sdl_pads_find(const SrSdlPads *pads, SDL_JoystickID id) {
+diff --git a/src/rt/steam_deck.h b/src/rt/steam_deck.h
+new file mode 100644
+index 0000000..a02aa28
+--- /dev/null
++++ b/src/rt/steam_deck.h
+@@ -0,0 +1,13 @@
++/* Whether this runs on a Steam Deck: Steam sets SteamDeck=1 there, and Proton passes it on. */
++#ifndef PSP_RECOMP_STEAM_DECK_H
++#define PSP_RECOMP_STEAM_DECK_H
++
++#include <stdlib.h>
++#include <string.h>
++
++static inline int sr_on_steam_deck(void) {
++    const char *value = getenv("SteamDeck");
++    return value && strcmp(value, "1") == 0;
++}
++
++#endif
+diff --git a/src/rt/window_mode.h b/src/rt/window_mode.h
+index 63a7787..3ac1552 100644
+--- a/src/rt/window_mode.h
++++ b/src/rt/window_mode.h
+@@ -3,13 +3,14 @@
+ #define PSP_RECOMP_WINDOW_MODE_H
+ 
+ #include "graphics_config.h"
++#include "steam_deck.h"
+ 
+ #include <ctype.h>
+ #include <stdlib.h>
+ #include <string.h>
+ 
+ /* SR_FULLSCREEN=1 or 0 decides. Otherwise the window starts full screen
+- * when the settings say so, or when RecompLauncher runs in Big Picture mode (RECOMPLAUNCHER_MODE=bigpicture). F11 toggles
++ * on a Steam Deck, when the settings say so, or when RecompLauncher runs in Big Picture mode (RECOMPLAUNCHER_MODE=bigpicture). F11 toggles
+  * it in the D3D12 and Vulkan backends. */
+ static inline int sr_start_fullscreen(void) {
+     static const char bigpicture[] = "bigpicture";
+@@ -17,7 +18,7 @@ static inline int sr_start_fullscreen(void) {
+     const SrGraphicsConfig *config = sr_graphics_config_get();
+     size_t i;
+     if (value && value[0]) return strcmp(value, "0") != 0;
+-    if (config && config->fullscreen) return 1;
++    if (sr_on_steam_deck() || (config && config->fullscreen)) return 1;
+     value = getenv("RECOMPLAUNCHER_MODE");
+     if (!value) return 0;
+     for (i = 0; bigpicture[i]; i++)

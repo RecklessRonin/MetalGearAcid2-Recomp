@@ -1,0 +1,72 @@
+diff --git a/src/rt/gui.c b/src/rt/gui.c
+index 66a8799..3471918 100644
+--- a/src/rt/gui.c
++++ b/src/rt/gui.c
+@@ -23,6 +23,11 @@
+ #include <stdint.h>
+ #include <stdlib.h>
+ #include <stdio.h>
++/* A game can define SR_STOPPED as a function that tells the player before it ends the program. */
++#ifdef SR_STOPPED
++__declspec(noreturn) void SR_STOPPED(int code);
++#define _Exit(code) SR_STOPPED(code)
++#endif
+ #include <string.h>
+ 
+ #ifdef SR_WIDE_PICTURE
+diff --git a/src/rt/hle.c b/src/rt/hle.c
+index 00e2b3d..6b65af0 100644
+--- a/src/rt/hle.c
++++ b/src/rt/hle.c
+@@ -42,6 +42,11 @@
+ #include <errno.h>
+ #include <time.h>
+ #include "sr_env.h"
++/* A game can define SR_STOPPED as a function that tells the player before it ends the program. */
++#ifdef SR_STOPPED
++__declspec(noreturn) void SR_STOPPED(int code);
++#define _Exit(code) SR_STOPPED(code)
++#endif
+ 
+ #ifdef SR_SKIP_STARTUP_INPUT_START
+ #ifndef SR_SKIP_STARTUP_INPUT_PERIOD
+diff --git a/src/rt/savedata.c b/src/rt/savedata.c
+index 35b0e0d..7ca2ab3 100644
+--- a/src/rt/savedata.c
++++ b/src/rt/savedata.c
+@@ -950,6 +950,9 @@ static void resolve_save(uint32_t param, uint32_t mode, const char *game, char *
+     }
+ }
+ 
++#ifdef SR_SAVE_FAILED
++void SR_SAVE_FAILED(void);      /* tells the player, whatever the game says */
++#endif
+ uint32_t sr_savedata_execute(uint32_t param) {
+     if (!param) return 0;
+     uint32_t mode = MEM_R32(param + SDP_mode);
+@@ -961,6 +964,9 @@ uint32_t sr_savedata_execute(uint32_t param) {
+         case SD_AUTOSAVE: case SD_SAVE: case SD_LISTSAVE:
+         case SD_MAKEDATASECURE: case SD_WRITEDATASECURE: {
+             uint32_t r = do_save(param, game, save, 1);
++#ifdef SR_SAVE_FAILED
++            if (r) SR_SAVE_FAILED();
++#endif
+             /* PPSSPP: MAKEDATA reports a full stick with the RW error code */
+             if (r == 0x80110381u && (mode == SD_MAKEDATA || mode == SD_MAKEDATASECURE))
+                 r = ERR_RW_MS_FULL;
+diff --git a/src/rt/sched.c b/src/rt/sched.c
+index 9257ec3..c67d589 100644
+--- a/src/rt/sched.c
++++ b/src/rt/sched.c
+@@ -33,6 +33,11 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include "sr_env.h"
++/* A game can define SR_STOPPED as a function that tells the player before it ends the program. */
++#ifdef SR_STOPPED
++__declspec(noreturn) void SR_STOPPED(int code);
++#define _Exit(code) SR_STOPPED(code)
++#endif
+ 
+ int     sr_sched_on = 0;
+ int32_t sr_timeslice = 0;

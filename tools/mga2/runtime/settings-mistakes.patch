@@ -1,0 +1,287 @@
+diff --git a/src/rt/graphics_config.c b/src/rt/graphics_config.c
+index adeab2c..d977bc2 100644
+--- a/src/rt/graphics_config.c
++++ b/src/rt/graphics_config.c
+@@ -496,8 +496,12 @@ int sr_graphics_config_parse(
+     return 1;
+ }
+ 
++static int parse_lines(void *config, const char *text, char *error, size_t error_size) {
++    return sr_graphics_config_parse((SrGraphicsConfig *)config, text, error, error_size);
++}
++
+ static char *read_config(
+-    const char *path, char *error, size_t error_size) {
++    const char *path, size_t *length, char *error, size_t error_size) {
+     FILE *file = fopen(path, "rb");
+     long size;
+     char *text;
+@@ -527,6 +531,7 @@ static char *read_config(
+         return NULL;
+     }
+     text[size] = 0;
++    *length = (size_t)size;
+     fclose(file);
+     return text;
+ }
+@@ -535,7 +540,8 @@ int sr_graphics_config_init(void) {
+     const char *override;
+     char error[512];
+     FILE *existing;
+-    char *text;
++    char *text = NULL;
++    size_t length = 0;
+     SrGraphicsConfig parsed;
+ 
+     if (s_initialized) return 1;
+@@ -565,13 +571,7 @@ int sr_graphics_config_init(void) {
+ 
+     errno = 0;
+     existing = fopen(s_config_path, "rb");
+-    if (!existing) {
+-        if (errno != ENOENT) {
+-            fprintf(
+-                stderr, "graphics: cannot open %s: %s\n",
+-                s_config_path, strerror(errno));
+-            return 0;
+-        }
++    if (!existing && errno == ENOENT) {
+         s_first_run = 1;
+         s_config.renderer = SR_GRAPHICS_RENDERER_AUTO;
+         s_initialized = 1;
+@@ -584,21 +584,17 @@ int sr_graphics_config_init(void) {
+             s_config_path);
+         return 1;
+     }
+-    fclose(existing);
++    if (existing) fclose(existing);
+ 
+-    text = read_config(s_config_path, error, sizeof(error));
+-    if (!text) {
+-        fprintf(stderr, "graphics: %s\n", error);
+-        return 0;
+-    }
++    text = read_config(s_config_path, &length, error, sizeof(error));
++    if (!text) fprintf(stderr, "graphics: %s\n", error);
+     sr_graphics_config_defaults(&parsed);
+-    if (!sr_graphics_config_parse(
+-            &parsed, text, error, sizeof(error))) {
+-        free(text);
+-        fprintf(
+-            stderr, "graphics: invalid %s: %s\n",
+-            s_config_path, error);
+-        return 0;
++    if (!text || strlen(text) != length ||
++        !sr_graphics_config_parse(&parsed, text, error, sizeof(error))) {
++        sr_graphics_config_defaults(&parsed);
++        parsed.renderer = SR_GRAPHICS_RENDERER_AUTO;    /* if it cannot be read, nothing was chosen */
++        sr_settings_read_lines(
++            "graphics.ini", text, length, &parsed, sizeof(parsed), parse_lines);
+     }
+     free(text);
+     s_config = parsed;
+diff --git a/src/rt/input_config.c b/src/rt/input_config.c
+index 9b063b0..e3c0788 100644
+--- a/src/rt/input_config.c
++++ b/src/rt/input_config.c
+@@ -1026,7 +1026,11 @@ static int write_default_config(const char *path) {
+     return ok;
+ }
+ 
+-static char *read_config(const char *path, char *error, size_t error_size) {
++static int parse_lines(void *config, const char *text, char *error, size_t error_size) {
++    return sr_input_config_parse((SrInputConfig *)config, text, error, error_size);
++}
++
++static char *read_config(const char *path, size_t *length, char *error, size_t error_size) {
+     FILE *file = fopen(path, "rb");
+     if (!file) {
+         snprintf(error, error_size, "cannot open %s", path);
+@@ -1057,6 +1061,7 @@ static char *read_config(const char *path, char *error, size_t error_size) {
+         return NULL;
+     }
+     text[size] = 0;
++    *length = (size_t)size;
+     fclose(file);
+     return text;
+ }
+@@ -1209,8 +1214,9 @@ int sr_input_init(void) {
+             fprintf(stderr, "input: %s\n", error);
+             return 0;
+         }
++        errno = 0;
+         FILE *existing = fopen(s_config_path, "rb");
+-        if (!existing) {
++        if (!existing && errno == ENOENT) {
+             if (!write_default_config(s_config_path)) {
+                 fprintf(
+                     stderr, "input: cannot write default %s; using defaults\n",
+@@ -1222,32 +1228,38 @@ int sr_input_init(void) {
+             s_initialized = 1;
+             return 1;
+         }
+-        fclose(existing);
++        if (existing) fclose(existing);
+     }
+ 
+-    char *text = read_config(s_config_path, error, sizeof(error));
++    size_t length = 0;
++    char *text = read_config(s_config_path, &length, error, sizeof(error));
+     if (!text) {
+         fprintf(stderr, "input: %s\n", error);
+-        return 0;
++        if (required) return 0;
+     }
+     SrInputConfig parsed;
+     sr_input_config_defaults(&parsed);
+-    int legacy_version = strstr(text, "# KZL input config v1") != NULL;
+-    int previous_version = strstr(text, "# KZL input config v2") != NULL;
+-    int version_three = strstr(text, "# KZL input config v3") != NULL;
+-    int ok = sr_input_config_parse(&parsed, text, error, sizeof(error));
++    int ok = text && strlen(text) == length &&
++        sr_input_config_parse(&parsed, text, error, sizeof(error));
++    int mistakes = 0;
++    if (!ok) {
++        sr_input_config_defaults(&parsed);
++        mistakes = sr_settings_read_lines(
++            "input.ini", text, length, &parsed, sizeof(parsed), parse_lines);
++    }
++    /* Nothing is brought up to date in a file with mistakes: it stays as the player left it. */
++    int legacy_version = ok && strstr(text, "# KZL input config v1") != NULL;
++    int previous_version = ok && strstr(text, "# KZL input config v2") != NULL;
++    int version_three = ok && strstr(text, "# KZL input config v3") != NULL;
+ #if SR_MENU_MOUSE_DEFAULTS
+     int upgraded = 0;
+-    if (ok && !required) {
++    if (text && !required) {
+         upgraded = upgrade_mouse_bindings(&parsed, text);
+         upgraded |= upgrade_keyboard_bindings(&parsed, text);
++        if (mistakes) upgraded = 0;
+     }
+ #endif
+     free(text);
+-    if (!ok) {
+-        fprintf(stderr, "input: invalid %s: %s\n", s_config_path, error);
+-        return 0;
+-    }
+     if (!required &&
+         ((legacy_version && is_legacy_default_config(&parsed)) ||
+          ((previous_version || version_three) &&
+@@ -1774,7 +1786,8 @@ int sr_input_config_reload(char *error, size_t error_size) {
+             NULL);
+         return 0;
+     }
+-    text = read_config(s_config_path, error, error_size);
++    size_t length = 0;
++    text = read_config(s_config_path, &length, error, error_size);
+     if (!text) return 0;
+     sr_input_config_defaults(&parsed);
+     ok = sr_input_config_parse(
+diff --git a/src/rt/settings_path.c b/src/rt/settings_path.c
+index c4b1ec9..1fe3dcc 100644
+--- a/src/rt/settings_path.c
++++ b/src/rt/settings_path.c
+@@ -77,3 +77,80 @@ int sr_settings_path(
+     }
+     return 1;
+ }
++
++/* ---- files with mistakes ---- */
++
++#define MOST_MISTAKES 50        /* more than this is not a settings file */
++#define NOTICE_PICTURES 600     /* ten seconds */
++
++static char s_notice[160];
++static int s_notice_files, s_notice_left;
++
++static void note_mistakes(const char *name, int line, int count) {
++    if (s_notice_files++)
++        snprintf(s_notice, sizeof(s_notice),
++                 "Some settings can't be read, so the usual ones are used: see mga2-log.txt");
++    else if (count == 1)
++        snprintf(s_notice, sizeof(s_notice),
++                 "Line %d of %s can't be read, so the usual setting is used", line, name);
++    else if (count)
++        snprintf(s_notice, sizeof(s_notice),
++                 "%d lines of %s can't be read, so the usual settings are used", count, name);
++    else
++        snprintf(s_notice, sizeof(s_notice),
++                 "%s can't be read, so the usual settings are used", name);
++    s_notice_left = NOTICE_PICTURES;
++}
++
++/* The parsers count an empty start of the file as one line, and no other empty lines. */
++static char *find_line(char *text, int number, int *in_file) {
++    char *at = text;
++    while (--number > 0) {
++        at += strcspn(at, "\r\n");
++        at += strspn(at, "\r\n");
++    }
++    *in_file = 1;
++    for (const char *c = text; c < at; c++) *in_file += *c == '\n';
++    return at;
++}
++
++int sr_settings_read_lines(
++    const char *name, char *text, size_t length, void *config, size_t size, SrSettingsParse parse) {
++    char error[512] = "";
++    int mistakes = 0, first = 0;
++    void *usual = text ? malloc(size) : NULL;
++    if (usual) memcpy(usual, config, size);
++    if (usual && strlen(text) == length) {
++        if (!strncmp(text, "\xef\xbb\xbf", 3)) memset(text, ' ', 3);  /* some editors put it there */
++        while (!parse(config, text, error, sizeof(error))) {
++            int number = 0, skip = 0, line;
++            memcpy(config, usual, size);
++            if (sscanf(error, "line %d: %n", &number, &skip) != 1 || number < 1 || !skip ||
++                mistakes == MOST_MISTAKES) {
++                mistakes = -1;
++                break;
++            }
++            char *at = find_line(text, number, &line);
++            size_t bad = strcspn(at, "\r\n");
++            if (!bad) {         /* nothing to take out: it would go on for ever */
++                mistakes = -1;
++                break;
++            }
++            fprintf(stderr, "settings: line %d of %s is left out: %s\n", line, name, error + skip);
++            if (!mistakes++) first = line;
++            memset(at, '\r', bad);
++        }
++    } else mistakes = -1;
++    free(usual);
++    if (mistakes < 0)
++        fprintf(stderr, "settings: %s can't be read; the usual settings are used\n", name);
++    if (mistakes) note_mistakes(name, first, mistakes < 0 ? 0 : mistakes);
++    return mistakes < 0 ? MOST_MISTAKES : mistakes;
++}
++
++const char *sr_settings_notice(int at_title) {
++    static int begun;
++    if (!s_notice_left || !(begun |= at_title)) return NULL;
++    s_notice_left--;
++    return s_notice;
++}
+diff --git a/src/rt/settings_path.h b/src/rt/settings_path.h
+index ab27f31..3ff0b03 100644
+--- a/src/rt/settings_path.h
++++ b/src/rt/settings_path.h
+@@ -11,6 +11,18 @@ int sr_settings_path(
+     const char *filename, char *path, size_t path_size,
+     char *error, size_t error_size);
+ 
++/* For a settings file with mistakes. `config`, `size` bytes, holds the usual settings and gets
++ * those of `text`, leaving out every line that `parse` refuses; `text` loses those lines. `name`
++ * is the file's, for the log. Returns how many lines were left out. A file that is no settings
++ * file at all, or `text` NULL for one that cannot be opened, leaves every setting as it was. */
++typedef int (*SrSettingsParse)(void *config, const char *text, char *error, size_t error_size);
++int sr_settings_read_lines(
++    const char *name, char *text, size_t length, void *config, size_t size, SrSettingsParse parse);
++
++/* What to tell the player about such files, or NULL. Call once for each picture; it starts at the
++ * title and ends by itself. */
++const char *sr_settings_notice(int at_title);
++
+ #ifdef __cplusplus
+ }
+ #endif

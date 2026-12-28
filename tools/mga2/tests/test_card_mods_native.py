@@ -121,6 +121,50 @@ class CardModNativeTests(unittest.TestCase):
             self.assertIn("invalid catalog entry", stderr)
             self.assertIn("disabling replacements", stderr)
 
+    def test_texture_packs(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="mga2-texture-native-") as temporary:
+            root = Path(temporary)
+            textures = root / "mods" / "textures"
+            templates = textures / "templates"
+            templates.mkdir(parents=True)
+            self.assertIn("writing templates", self.run_host("textures", str(root)).stderr)
+            written = list(templates.iterdir())
+            self.assertEqual(len(written), 1)
+            name = written[0].name
+            self.assertRegex(name, r"^[0-9a-f]{16}\.png$")
+            header = written[0].read_bytes()[:24]
+            self.assertEqual(header[16:24], (32).to_bytes(4, "big") + (12).to_bytes(4, "big"))
+
+            (textures / name).write_bytes(
+                export_cards.png_rgba(64, 24, bytes((1, 2, 3, 128)) * (64 * 24)))
+            (textures / "holiday.png").write_bytes(b"unexpected")
+            stderr = self.run_host("textures", str(root), str(textures / name)).stderr
+            self.assertIn(f"{name} applied", stderr)
+            self.assertIn("holiday.png is not named after an original", stderr)
+
+            # any folder and a readable name will do; the first of two is used
+            pack = textures / "My pack" / "faces"
+            pack.mkdir(parents=True)
+            named = pack / f"Snake, smiling_{name}"
+            os.replace(textures / name, named)
+            for ignored in ("originals", "_off"):
+                (textures / ignored).mkdir()
+                (textures / ignored / name).write_bytes(b"not used")
+            stderr = self.run_host("textures", str(root), str(named)).stderr
+            self.assertIn(f"{named} applied", stderr)
+            self.assertNotIn("instead", stderr)
+            (textures / "z").mkdir()
+            (textures / "z" / name).write_bytes(b"second")
+            result = subprocess.run(
+                [os.environ["MGA2_CARD_TEST_EXE"], "limits", str(root)],
+                capture_output=True, text=True, check=False)
+            self.assertIn(f"{named} is used instead of", result.stderr)
+
+            (textures / name).write_bytes(
+                export_cards.png_rgba(64, 32, bytes(4) * (64 * 32)))
+            self.assertIn("expected 32x12 multiplied",
+                          self.run_host("textures", str(root)).stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

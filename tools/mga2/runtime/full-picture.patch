@@ -1,0 +1,15 @@
+diff --git a/src/rt/gpu_d3d12/vertex.cpp b/src/rt/gpu_d3d12/vertex.cpp
+--- a/src/rt/gpu_d3d12/vertex.cpp
++++ b/src/rt/gpu_d3d12/vertex.cpp
+@@ -11,8 +11,9 @@
+ #define INITIAL_VERTEX_CAPACITY 4096u
+ #define INITIAL_BATCH_CAPACITY 2048u
+ /* Bound malformed display lists while allowing dense frames to spill into the
+- * upload allocator's fenced overflow slabs. */
+-#define MAX_FRAME_VERTICES (1024u * 1024u)
++ * upload allocator's fenced overflow slabs. The opening of the Research Block
++ * needs about two million vertices for one picture. */
++#define MAX_FRAME_VERTICES (4096u * 1024u)
+ #define MAX_FRAME_BATCHES (256u * 1024u)
+ 
+ static GeD3D12Vertex *s_vertices;

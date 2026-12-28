@@ -1,0 +1,219 @@
+diff --git a/src/rt/ge.c b/src/rt/ge.c
+index c0de9bf..3e865dc 100644
+--- a/src/rt/ge.c
++++ b/src/rt/ge.c
+@@ -2187,6 +2187,7 @@ static void raster_tri(const Vtx *A, const Vtx *B, const Vtx *C, int persp) {
+ 
+     int textured = ge.tex_enable && !ge.clear && ge.tex_addr;
+     int gouraud  = ge.shade_gouraud;
++    float texel_bias = ge_triangle_texel_bias(&ge);
+     int use_z    = persp ? ge.ztest_enable : thru_ztest();
+     int use_fog  = persp && ge.fog_enable && !ge.clear;
+     s_in3d = persp;
+@@ -2261,6 +2262,7 @@ static void raster_tri(const Vtx *A, const Vtx *B, const Vtx *C, int persp) {
+                     float inv_rw = (irw != 0.0f) ? 1.0f / irw : 1.0f;
+                     u = iu * inv_rw; fv = iv * inv_rw;
+                 } else { u = iu; fv = iv; }
++                u -= texel_bias; fv -= texel_bias;
+             }
+             int r, g, b, a;
+             if (gouraud) {
+diff --git a/src/rt/ge_shared.h b/src/rt/ge_shared.h
+index 10d1cde..4dd3e8b 100644
+--- a/src/rt/ge_shared.h
++++ b/src/rt/ge_shared.h
+@@ -186,6 +186,15 @@ void      sr_gpu_vram_dirty(uint32_t addr, uint32_t bytes);
+ void      sr_gpu_vram_read(uint32_t addr, uint32_t bytes);
+ void      sr_gpu_vram_prepare_write(uint32_t addr, uint32_t bytes);
+ void      sr_gpu_vram_watch_reads(int enabled);
++
++/* Nearest sampling adds half a texel because sprites pass the position of a pixel's top-left
++ * corner. Triangles interpolate to the pixel centre, where the GE rounds down (PPSSPP
++ * Sampler.cpp GetTexelCoordinates), so take the half texel off again. Without this a picture
++ * drawn 1:1 with triangles moves by half a texel and shows the row and column past its edge. */
++static inline float ge_triangle_texel_bias(const GeState *state) {
++    return (state->tex_filter & 1u) || ((state->tex_filter >> 8) & 1u)
++        ? 0.0f : 0.5f;
++}
+ void      sr_gpu_vram_watch_writes(int enabled);
+ GeState  *ge_state_ptr(void);
+ void      ge_debug_set_list(uint32_t list_id, uint32_t list_addr);
+diff --git a/src/rt/gpu_d3d12/framebuffer.cpp b/src/rt/gpu_d3d12/framebuffer.cpp
+index bd347e2..88db059 100644
+--- a/src/rt/gpu_d3d12/framebuffer.cpp
++++ b/src/rt/gpu_d3d12/framebuffer.cpp
+@@ -29,6 +29,8 @@ struct ColorTarget {
+     uint64_t cpu_hash;
+     uint32_t serial;
+     uint32_t rtv_index;
++    /* Partial CPU reads since the GPU last drew here; see PARTIAL_READBACK_LIMIT. */
++    uint32_t partial_readbacks;
+     bool occupied;
+     bool pending_upload;
+     bool gpu_newer;
+@@ -576,9 +578,16 @@ static bool upload_depth(DepthTarget *depth) {
+ 
+ static bool readback_color(ColorTarget *target);
+ 
++/* Each partial readback waits for the GPU. A game that copies the screen with CPU loads asks
++ * for a few bytes at a time, which took tens of seconds per picture. After this many small
++ * reads of an unchanged target, fetch all of it: later reads then need no GPU work. */
++#define PARTIAL_READBACK_LIMIT 8u
++
+ static bool readback_color_rect(
+     ColorTarget *target, uint32_t address, uint32_t bytes) {
+     if (!target->gpu_newer) return true;
++    if (target->partial_readbacks >= PARTIAL_READBACK_LIMIT)
++        return readback_color(target);
+     address = SR_PHYS(address);
+     uint32_t bpp = target_bytes_per_pixel(target);
+     uint64_t key_bytes = ged3d12_framebuffer_key_bytes(&target->key);
+@@ -676,6 +685,7 @@ static bool readback_color_rect(
+     }
+     D3D12_RANGE written = {0, 0};
+     s_readback->Unmap(0, &written);
++    target->partial_readbacks++;
+     /* Keep GPU-newer set: outside this rectangle is still unread. */
+     target->pending_upload = false;
+     s_readbacks++;
+@@ -1360,6 +1370,7 @@ bool ged3d12_framebuffer_mark_rendered(
+         alias->pending_upload = true;
+     }
+     target->gpu_newer = true;
++    target->partial_readbacks = 0;
+     target->pending_upload = false;
+     feedback_snapshot_mark_dirty(target, binding);
+     update_read_watch();
+diff --git a/src/rt/gpu_d3d12/vertex.cpp b/src/rt/gpu_d3d12/vertex.cpp
+index 3e2f5de..a43d810 100644
+--- a/src/rt/gpu_d3d12/vertex.cpp
++++ b/src/rt/gpu_d3d12/vertex.cpp
+@@ -458,11 +458,15 @@ int ged3d12_vertex_capture_tri(
+     int flat = !state->shade_gouraud || state->clear;
+     const GeVtx *color_a = flat ? c : a;
+     const GeVtx *color_b = flat ? c : b;
+-    put_vertex(a->x, a->y, a->z, a->rw, a->u, a->v, a->fog,
++    float bias = ge_triangle_texel_bias(state);     /* UVs are stored over w */
++    put_vertex(a->x, a->y, a->z, a->rw,
++               a->u - bias * a->rw, a->v - bias * a->rw, a->fog,
+                color_a->r, color_a->g, color_a->b, color_a->a);
+-    put_vertex(b->x, b->y, b->z, b->rw, b->u, b->v, b->fog,
++    put_vertex(b->x, b->y, b->z, b->rw,
++               b->u - bias * b->rw, b->v - bias * b->rw, b->fog,
+                color_b->r, color_b->g, color_b->b, color_b->a);
+-    put_vertex(c->x, c->y, c->z, c->rw, c->u, c->v, c->fog,
++    put_vertex(c->x, c->y, c->z, c->rw,
++               c->u - bias * c->rw, c->v - bias * c->rw, c->fog,
+                c->r, c->g, c->b, c->a);
+     update_batch_bounds(first, 3);
+     return 1;
+@@ -489,17 +493,21 @@ static int capture_tri_list_impl(
+     }
+     const GeState *state = ge_state_ptr();
+     int flat = !state->shade_gouraud || state->clear;
++    float bias = ge_triangle_texel_bias(state);     /* UVs are stored over w */
+     for (uint32_t i = 0; i < count; i += 3u) {
+         const GeVtx *a = &vertices[i];
+         const GeVtx *b = &vertices[i + 1u];
+         const GeVtx *c = &vertices[i + 2u];
+         const GeVtx *color_a = flat ? c : a;
+         const GeVtx *color_b = flat ? c : b;
+-        put_vertex(a->x, a->y, a->z, a->rw, a->u, a->v, a->fog,
++        put_vertex(a->x, a->y, a->z, a->rw,
++                   a->u - bias * a->rw, a->v - bias * a->rw, a->fog,
+                    color_a->r, color_a->g, color_a->b, color_a->a);
+-        put_vertex(b->x, b->y, b->z, b->rw, b->u, b->v, b->fog,
++        put_vertex(b->x, b->y, b->z, b->rw,
++                   b->u - bias * b->rw, b->v - bias * b->rw, b->fog,
+                    color_b->r, color_b->g, color_b->b, color_b->a);
+-        put_vertex(c->x, c->y, c->z, c->rw, c->u, c->v, c->fog,
++        put_vertex(c->x, c->y, c->z, c->rw,
++                   c->u - bias * c->rw, c->v - bias * c->rw, c->fog,
+                    c->r, c->g, c->b, c->a);
+     }
+     s_primitive_count[GE_D3D12_PRIMITIVE_TRIANGLE] += count / 3u - 1u;
+@@ -542,9 +550,11 @@ static int capture_tri_indexed_impl(
+     batch->count = index_count;
+     batch->table_count = table_count;
+     batch->index_first = s_index_count;
++    float bias = ge_triangle_texel_bias(ge_state_ptr());
+     for (uint32_t i = 0; i < table_count; i++) {
+         const GeVtx *v = &table[i];
+-        put_vertex(v->x, v->y, v->z, v->rw, v->u, v->v, v->fog,
++        put_vertex(v->x, v->y, v->z, v->rw,
++                   v->u - bias * v->rw, v->v - bias * v->rw, v->fog,
+                    v->r, v->g, v->b, v->a);
+     }
+     memcpy(&s_indices[s_index_count], indices,
+diff --git a/src/rt/gpu_sdl3vk/ge_gpu.c b/src/rt/gpu_sdl3vk/ge_gpu.c
+index bcaeed3..c65b962 100644
+--- a/src/rt/gpu_sdl3vk/ge_gpu.c
++++ b/src/rt/gpu_sdl3vk/ge_gpu.c
+@@ -1523,9 +1523,10 @@ static int hook_tri(const GeVtx *A, const GeVtx *B, const GeVtx *C, int persp) {
+     int flat = !s_ge->shade_gouraud || s_ge->clear;
+     const GeVtx *ca = flat ? C : A;
+     const GeVtx *cb = flat ? C : B;
+-    put_vert(A->x, A->y, A->z, A->rw, A->u, A->v, A->fog, ca->r, ca->g, ca->b, ca->a);
+-    put_vert(B->x, B->y, B->z, B->rw, B->u, B->v, B->fog, cb->r, cb->g, cb->b, cb->a);
+-    put_vert(C->x, C->y, C->z, C->rw, C->u, C->v, C->fog, C->r, C->g, C->b, C->a);
++    float bias = ge_triangle_texel_bias(s_ge);      /* UVs are stored over w */
++    put_vert(A->x, A->y, A->z, A->rw, A->u - bias * A->rw, A->v - bias * A->rw, A->fog, ca->r, ca->g, ca->b, ca->a);
++    put_vert(B->x, B->y, B->z, B->rw, B->u - bias * B->rw, B->v - bias * B->rw, B->fog, cb->r, cb->g, cb->b, cb->a);
++    put_vert(C->x, C->y, C->z, C->rw, C->u - bias * C->rw, C->v - bias * C->rw, C->fog, C->r, C->g, C->b, C->a);
+     append(&b, first, 3);
+     s_cnt_tri++;
+     return 1;
+diff --git a/tools/tests/d3d12_vertex_test.cpp b/tools/tests/d3d12_vertex_test.cpp
+index 6bf1fe3..d0206ab 100644
+--- a/tools/tests/d3d12_vertex_test.cpp
++++ b/tools/tests/d3d12_vertex_test.cpp
+@@ -1031,6 +1031,21 @@ static void test_framebuffer_keys(void) {
+     }
+ }
+ 
++static void test_linear_triangle_uv(void) {
++    reset_upload();
++    memset(&s_state, 0, sizeof(s_state));
++    s_state.tex_filter = 0x101;
++    GeVtx a = vertex(1.0f, 2.0f, 3.0f, 0.5f, 4.0f, 5.0f, 1.0f, 1, 2, 3, 4);
++    ged3d12_vertex_capture_tri(&a, &a, &a, 1);
++    GeD3D12VertexFrame frame;
++    if (!ged3d12_vertex_upload_pending(&frame)) {
++        fail("linear triangle upload failed");
++        return;
++    }
++    check_float("linear triangle u", uploaded_vertices(&frame)[0].u, 4.0f);
++    check_float("linear triangle v", uploaded_vertices(&frame)[0].v, 5.0f);
++}
++
+ static void test_triangle(void) {
+     reset_upload();
+     memset(&s_state, 0, sizeof(s_state));
+@@ -1080,7 +1095,9 @@ static void test_triangle(void) {
+     check_float("triangle snapped y", vertices[0].y, 2.1875f);
+     check_float("triangle z", vertices[0].z, 3.0f);
+     check_float("triangle reciprocal w", vertices[0].rw, 0.25f);
+-    check_float("triangle u", vertices[0].u, 4.0f);
++    /* Nearest triangles sample half a texel earlier than sprites; UVs are stored over w. */
++    check_float("nearest triangle u", vertices[0].u, 4.0f - 0.5f * 0.25f);
++    check_float("nearest triangle v", vertices[1].v, 10.0f - 0.5f * 0.5f);
+     check_float("triangle fog", vertices[0].fog, 0.5f);
+     check_u32("triangle flat color A", vertices[0].rgba, 0xff8000ffu);
+     check_u32("triangle flat color B", vertices[1].rgba, 0xff8000ffu);
+@@ -1321,6 +1338,8 @@ static void test_indexed_triangles(void) {
+               frame.primitive_count[GE_D3D12_PRIMITIVE_TRIANGLE], 3);
+     const GeD3D12Vertex *vertices = uploaded_vertices(&frame);
+     check_u32("indexed table color", vertices[3].rgba, 0xa0968c82u);
++    check_float("nearest indexed u", vertices[0].u, 3.5f);
++    check_float("nearest triangle-list v", vertices[4].v, 4.5f);
+     check_u32("indexed upload reached the ring", frame.index_base != 0, 1);
+ }
+ 
+@@ -1334,6 +1353,7 @@ int main(void) {
+         test_pipeline_keys();
+         test_texture_keys();
+         test_framebuffer_keys();
++        test_linear_triangle_uv();
+         test_triangle();
+         test_sprites();
+         test_lines_and_points();

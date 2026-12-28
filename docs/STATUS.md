@@ -1,6 +1,20 @@
 # Validation Status
 
-This document records the validated scope for the `v0.1.0` prerelease. It is
+## 0.2.0-beta
+
+- The first five missions have been played. The opening of every later story stage has been
+  loaded, but those missions have not been played.
+- The packages were installed on one PC, with Windows 11 and an NVIDIA card: a new installation,
+  one over an older version, wrong and damaged discs, cancelling, and folders with spaces and
+  letters of other languages. The MSI has been installed once, from an earlier build.
+- Direct3D 12, Vulkan and software rendering start, also when `vulkan-1.dll` is missing.
+- Controllers were simulated. AMD and Intel graphics, Windows 10 and a real Steam Deck have not
+  been tried.
+
+## v0.1.0
+
+The rest of this document records the validated scope for `v0.1.0`, a prerelease of the
+[original project](https://github.com/Tzeentchnet/MetalGearAcid2-Recomp). It is
 not a full-game compatibility statement.
 
 > [!IMPORTANT]
@@ -13,7 +27,7 @@ not a full-game compatibility statement.
 ## Current status
 
 - The disc and main executable are pinned and verified.
-- All 18,401 discovered main-module functions and 5,166 functions across ten
+- All 18,401 discovered main-module functions and about 55,000 functions of 65
   exact dynamic-module dispatch tables generate successfully.
 - All 23,260 cacheable functions produce an unchanged all-hit rerun.
 - Code generation emits zero trapping stubs.
@@ -49,7 +63,7 @@ not a full-game compatibility statement.
 | Extraction inventory | Pass | 80 plaintext and 27 encrypted PRXs |
 | Optional catalog evidence | Pass when available | A local 37-function catalog produced 0 exact and 4 normalized review candidates; generation does not require it |
 | Main code generation | Pass | 18,401 functions, 0 trapping stubs |
-| Dynamic code generation | Pass | 5,166 functions across 10 exact dispatch tables, 0 trapping stubs |
+| Dynamic code generation | Pass | About 55,000 functions across 65 exact dispatch tables, 0 trapping stubs |
 | Exact cache rerun | Pass | 23,260 hits, 0 misses/writes |
 | Shared opcode regression | Pass | Generated VFPU suite and C compile |
 | PPSSPP boot oracle | Pass | One-instruction entry trace |
@@ -87,7 +101,7 @@ intermission, the Stage 01 briefing, and Arena gameplay. Software remains the
 pixel-exact oracle; D3D12 and Vulkan provide validated high-resolution paths.
 Vulkan scales its exact destination color/depth snapshots and logical 512x512
 framebuffer texture envelope with the selected internal resolution.
-The main module and ten exercised dynamic-module images are recompiled.
+The main module, three core modules and 62 stage programs are recompiled.
 Unconfigured plaintext
 PRXs and guarded runtime-modified functions retain strict interpreter fallback.
 Presentation-index differentials are exact in all three exercised gameplay

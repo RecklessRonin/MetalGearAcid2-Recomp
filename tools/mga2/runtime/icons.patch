@@ -1,0 +1,98 @@
+diff --git a/src/rt/input_config.c b/src/rt/input_config.c
+index d741c78..4b8d915 100644
+--- a/src/rt/input_config.c
++++ b/src/rt/input_config.c
+@@ -41,6 +41,7 @@ enum {
+     SETTING_AIM_INVERT_X,
+     SETTING_AIM_INVERT_Y,
+     SETTING_SWAP_CONFIRM,
++    SETTING_PSP_BUTTON_ICONS,
+ };
+ 
+ #define PSP_CTRL_UP 0x0010u
+@@ -544,6 +545,8 @@ int sr_input_config_parse(
+             setting = SETTING_AIM_INVERT_Y;
+         } else if (text_equal(name, "controls.swap_confirm")) {
+             setting = SETTING_SWAP_CONFIRM;
++        } else if (text_equal(name, "controls.psp_button_icons")) {
++            setting = SETTING_PSP_BUTTON_ICONS;
+         }
+         if (setting < 0) {
+             set_error(error, error_size, line_number, "unknown setting", name);
+@@ -566,7 +569,8 @@ int sr_input_config_parse(
+             text_equal(name, "movement.invert_y") ||
+             text_equal(name, "aim.invert_x") ||
+             text_equal(name, "aim.invert_y") ||
+-            text_equal(name, "controls.swap_confirm")) {
++            text_equal(name, "controls.swap_confirm") ||
++            text_equal(name, "controls.psp_button_icons")) {
+             int parsed;
+             if (text_equal(value, "true") || strcmp(value, "1") == 0)
+                 parsed = 1;
+@@ -588,6 +592,8 @@ int sr_input_config_parse(
+                 config->aim_invert_x = parsed;
+             else if (text_equal(name, "controls.swap_confirm"))
+                 config->swap_confirm = parsed;
++            else if (text_equal(name, "controls.psp_button_icons"))
++                config->psp_button_icons = parsed;
+             else
+                 config->aim_invert_y = parsed;
+         } else {
+@@ -954,6 +960,13 @@ static int write_config(FILE *file, const SrInputConfig *config) {
+             "controls.swap_confirm = true\n") <= 0) {
+         return 0;
+     }
++    if (config->psp_button_icons &&
++        fprintf(
++            file,
++            "# Always show the PSP's buttons, whatever is being used\n"
++            "controls.psp_button_icons = true\n") <= 0) {
++        return 0;
++    }
+ #if SR_ENABLE_KZL_TWIN_STICK
+     return fprintf(
+                file,
+@@ -1138,7 +1151,8 @@ static int is_default_config(const SrInputConfig *config) {
+            config->aim_curve == defaults.aim_curve &&
+            config->aim_invert_x == defaults.aim_invert_x &&
+            config->aim_invert_y == defaults.aim_invert_y &&
+-           config->swap_confirm == defaults.swap_confirm;
++           config->swap_confirm == defaults.swap_confirm &&
++           config->psp_button_icons == defaults.psp_button_icons;
+ }
+ 
+ int sr_input_init(void) {
+@@ -1312,6 +1326,13 @@ int sr_input_set_swap_confirm(int swap, char *error, size_t error_size) {
+     return sr_input_config_save(&changed, error, error_size);
+ }
+ 
++int sr_input_set_psp_button_icons(int psp, char *error, size_t error_size) {
++    SrInputConfig changed = s_config;
++    changed.psp_button_icons = psp != 0;
++    s_config.psp_button_icons = changed.psp_button_icons;
++    return sr_input_config_save(&changed, error, error_size);
++}
++
+ static int s_active_device = SR_DEVICE_KEYBOARD;
+ static int s_active_pad_style;
+ 
+diff --git a/src/rt/input_config.h b/src/rt/input_config.h
+index e0bc7e8..7318147 100644
+--- a/src/rt/input_config.h
++++ b/src/rt/input_config.h
+@@ -130,6 +130,7 @@ typedef struct SrInputConfig {
+     int aim_invert_x;
+     int aim_invert_y;
+     int swap_confirm;       /* keyboard and gamepad: Cross confirms, Circle goes back */
++    int psp_button_icons;   /* on-screen buttons stay the PSP's own */
+ } SrInputConfig;
+ 
+ typedef int (*SrInputDownFn)(void *context, int value);
+@@ -193,6 +194,7 @@ int sr_input_twin_stick_aim(float *x, float *y);
+ const SrInputConfig *sr_input_config_get(void);
+ /* The swap can be changed while the game runs. */
+ int sr_input_set_swap_confirm(int swap, char *error, size_t error_size);
++int sr_input_set_psp_button_icons(int psp, char *error, size_t error_size);
+ /* The device used last, for on-screen button names. */
+ void sr_input_note_device(int device, int pad_style);
+ int sr_input_active_device(int *pad_style);

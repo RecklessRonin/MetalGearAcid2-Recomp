@@ -1,0 +1,1763 @@
+diff --git a/src/rt/gpu_d3d12/device.cpp b/src/rt/gpu_d3d12/device.cpp
+index 4cd5489..548260b 100644
+--- a/src/rt/gpu_d3d12/device.cpp
++++ b/src/rt/gpu_d3d12/device.cpp
+@@ -78,6 +78,7 @@ struct FrameContext {
+ 
+ static SDL_Window *s_window;
+ static SDL_Gamepad *s_pad;
++static SrSdlPads s_pads;
+ static HWND s_hwnd;
+ static int s_sdl_initialized;
+ 
+@@ -387,7 +388,7 @@ static void release_device(void) {
+ }
+ 
+ void ged3d12_window_shutdown(void) {
+-    if (s_pad) SDL_CloseGamepad(s_pad);
++    sr_sdl_pads_close_all(&s_pads);
+     s_pad = nullptr;
+     if (s_window) SDL_DestroyWindow(s_window);
+     s_window = nullptr;
+@@ -427,12 +428,8 @@ int ged3d12_window_init(const char *title) {
+         return 0;
+     }
+ 
+-    if (SDL_HasGamepad()) {
+-        int count = 0;
+-        SDL_JoystickID *ids = SDL_GetGamepads(&count);
+-        if (ids && count > 0) s_pad = SDL_OpenGamepad(ids[0]);
+-        SDL_free(ids);
+-    }
++    sr_sdl_pads_open_all(&s_pads);
++    s_pad = sr_sdl_pads_active(&s_pads);
+     return 1;
+ }
+ 
+@@ -1364,6 +1361,7 @@ static void poll_input(int *quit) {
+     SDL_Event event;
+     while (SDL_PollEvent(&event)) {
+         sr_input_sdl_mouse_event(&s_mouse, s_window, &event);
++        sr_sdl_device_event(&s_pads, s_window, &event);
+         switch (event.type) {
+         case SDL_EVENT_QUIT:
+             *quit = 1;
+@@ -1375,15 +1373,6 @@ static void poll_input(int *quit) {
+             if (event.key.key == SDLK_F11 && !event.key.repeat)
+                 toggle_fullscreen();
+             break;
+-        case SDL_EVENT_GAMEPAD_ADDED:
+-            if (!s_pad) s_pad = SDL_OpenGamepad(event.gdevice.which);
+-            break;
+-        case SDL_EVENT_GAMEPAD_REMOVED:
+-            if (s_pad && SDL_GetGamepadID(s_pad) == event.gdevice.which) {
+-                SDL_CloseGamepad(s_pad);
+-                s_pad = nullptr;
+-            }
+-            break;
+         default:
+             break;
+         }
+@@ -1391,6 +1380,8 @@ static void poll_input(int *quit) {
+ 
+     const bool *keys = SDL_GetKeyboardState(nullptr);
+     sr_mouse_poll(&s_mouse);
++    sr_sdl_pointer_update(&s_pads);
++    s_pad = sr_sdl_pads_active(&s_pads);
+     s_pad_present = s_pad != nullptr;
+     s_buttons = sr_input_buttons_with_mouse(
+         sr_input_sdl_key_down, (void *)keys, &s_mouse,
+diff --git a/src/rt/gpu_sdl3vk/sdl3vk.c b/src/rt/gpu_sdl3vk/sdl3vk.c
+index b04895f..8227b26 100644
+--- a/src/rt/gpu_sdl3vk/sdl3vk.c
++++ b/src/rt/gpu_sdl3vk/sdl3vk.c
+@@ -29,6 +29,7 @@
+ 
+ static SDL_Window      *s_win;
+ static SDL_Gamepad     *s_pad;
++static SrSdlPads s_pads;
+ static VkInstance       s_inst;
+ static VkSurfaceKHR     s_surf;
+ static VkPhysicalDevice s_pdev;
+@@ -364,12 +365,8 @@ int sdl3vk_init(const char *title) {
+ 
+     if (!create_swapchain()) return 0;
+ 
+-    if (SDL_HasGamepad()) {
+-        int npads = 0;
+-        SDL_JoystickID *ids = SDL_GetGamepads(&npads);
+-        if (ids && npads > 0) s_pad = SDL_OpenGamepad(ids[0]);
+-        SDL_free(ids);
+-    }
++    sr_sdl_pads_open_all(&s_pads);
++    s_pad = sr_sdl_pads_active(&s_pads);
+     fprintf(stderr, "sdl3vk: init ok (%ux%u swapchain, fmt %d, gamepad=%s)\n",
+             s_swap_ext.width, s_swap_ext.height, (int)s_swap_fmt, s_pad ? "yes" : "no");
+     return 1;
+@@ -397,6 +394,7 @@ static void poll_input(int *quit) {
+     SDL_Event ev;
+     while (SDL_PollEvent(&ev)) {
+         sr_input_sdl_mouse_event(&s_mouse, s_win, &ev);
++        sr_sdl_device_event(&s_pads, s_win, &ev);
+         switch (ev.type) {
+         case SDL_EVENT_QUIT: *quit = 1; break;
+         case SDL_EVENT_KEY_DOWN:
+@@ -404,20 +402,14 @@ static void poll_input(int *quit) {
+             if (ev.key.key == SDLK_F11 && !ev.key.repeat)
+                 toggle_fullscreen();
+             break;
+-        case SDL_EVENT_GAMEPAD_ADDED:
+-            if (!s_pad) s_pad = SDL_OpenGamepad(ev.gdevice.which);
+-            break;
+-        case SDL_EVENT_GAMEPAD_REMOVED:
+-            if (s_pad && SDL_GetGamepadID(s_pad) == ev.gdevice.which) {
+-                SDL_CloseGamepad(s_pad); s_pad = NULL;
+-            }
+-            break;
+         default: break;
+         }
+     }
+ 
+     const bool *k = SDL_GetKeyboardState(NULL);
+     sr_mouse_poll(&s_mouse);
++    sr_sdl_pointer_update(&s_pads);
++    s_pad = sr_sdl_pads_active(&s_pads);
+     s_pad_present = s_pad != NULL;
+     s_buttons = sr_input_buttons_with_mouse(
+         sr_input_sdl_key_down, (void *)k, &s_mouse,
+@@ -613,7 +605,7 @@ void sdl3vk_shutdown(void) {
+             destroy_debug(s_inst, s_debug_messenger, NULL);
+     }
+     if (s_inst)        vkDestroyInstance(s_inst, NULL);
+-    if (s_pad)         SDL_CloseGamepad(s_pad);
++    sr_sdl_pads_close_all(&s_pads);
+     if (s_win)         SDL_DestroyWindow(s_win);
+     SDL_Quit();
+ }
+diff --git a/src/rt/gui.c b/src/rt/gui.c
+index d5f7bb6..97310ec 100644
+--- a/src/rt/gui.c
++++ b/src/rt/gui.c
+@@ -88,21 +88,9 @@ static void update_fps_counter(void) {
+ 
+ static int win_key_code(int key) {
+     if ((key >= 'A' && key <= 'Z') || (key >= '0' && key <= '9')) return key;
+-    switch (key) {
+-    case SR_KEY_ENTER: return VK_RETURN;
+-    case SR_KEY_LEFT_SHIFT: return VK_LSHIFT;
+-    case SR_KEY_RIGHT_SHIFT: return VK_RSHIFT;
+-    case SR_KEY_UP: return VK_UP;
+-    case SR_KEY_RIGHT: return VK_RIGHT;
+-    case SR_KEY_DOWN: return VK_DOWN;
+-    case SR_KEY_LEFT: return VK_LEFT;
+-    case SR_KEY_SPACE: return VK_SPACE;
+-    case SR_KEY_TAB: return VK_TAB;
+-    case SR_KEY_BACKSPACE: return VK_BACK;
+-    case SR_KEY_LEFT_CTRL: return VK_LCONTROL;
+-    case SR_KEY_RIGHT_CTRL: return VK_RCONTROL;
+-    default: return 0;
+-    }
++    int scan = sr_input_key_scancode(key);
++    return scan ? (int)MapVirtualKeyA(
++        (UINT)((scan & 0xff) | (scan & 0x100 ? 0xe000 : 0)), MAPVK_VSC_TO_VK_EX) : 0;
+ }
+ 
+ static int win_key_down(void *context, int key) {
+@@ -297,6 +285,9 @@ static void read_pad(PadState *state) {
+ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
+     if (m == WM_CLOSE || m == WM_DESTROY) { PostQuitMessage(0); return 0; }
+     if (m == WM_KEYDOWN && w == VK_ESCAPE) { PostQuitMessage(0); return 0; }
++    if (m == WM_KEYDOWN) sr_input_note_device(SR_DEVICE_KEYBOARD, 0);
++    if (m >= WM_LBUTTONDOWN && m <= WM_XBUTTONDBLCLK)
++        sr_input_note_device(SR_DEVICE_MOUSE, 0);
+     switch (m) {
+     case WM_MOUSEACTIVATE:                  /* the click that focuses the window is not input */
+         if (LOWORD(l) == HTCLIENT) return MA_ACTIVATEANDEAT;
+@@ -768,6 +759,11 @@ void gui_present(uint32_t fbaddr, int fmt, uint32_t stride) {
+     sr_mouse_poll(&s_mouse);
+     PadState pad;
+     read_pad(&pad);
++    for (int i = 1; pad.present && i <= SR_PAD_RIGHT_STICK; i++)
++        if (pad.down[i])
++            sr_input_note_device(
++                SR_DEVICE_GAMEPAD,
++                s_dijoy ? SR_PAD_STYLE_GENERIC : SR_PAD_STYLE_XBOX);
+     s_buttons = sr_input_buttons_with_mouse(
+         win_key_down, NULL, &s_mouse,
+         pad.present ? pad_down : NULL, &pad);
+diff --git a/src/rt/input_config.c b/src/rt/input_config.c
+index c9bfda9..d741c78 100644
+--- a/src/rt/input_config.c
++++ b/src/rt/input_config.c
+@@ -40,12 +40,15 @@ enum {
+     SETTING_AIM_CURVE,
+     SETTING_AIM_INVERT_X,
+     SETTING_AIM_INVERT_Y,
++    SETTING_SWAP_CONFIRM,
+ };
+ 
+ #define PSP_CTRL_UP 0x0010u
+ #define PSP_CTRL_RIGHT 0x0020u
+ #define PSP_CTRL_DOWN 0x0040u
+ #define PSP_CTRL_LEFT 0x0080u
++#define PSP_CTRL_CIRCLE 0x2000u
++#define PSP_CTRL_CROSS 0x4000u
+ #define TWIN_STICK_DPAD_PRESS 32
+ #define TWIN_STICK_DPAD_RELEASE 24
+ 
+@@ -59,18 +62,9 @@ typedef struct NameValue {
+ } NameValue;
+ 
+ static const NameValue s_key_names[] = {
+-    {"enter", SR_KEY_ENTER},
+-    {"left_shift", SR_KEY_LEFT_SHIFT},
+-    {"right_shift", SR_KEY_RIGHT_SHIFT},
+-    {"up", SR_KEY_UP},
+-    {"right", SR_KEY_RIGHT},
+-    {"down", SR_KEY_DOWN},
+-    {"left", SR_KEY_LEFT},
+-    {"space", SR_KEY_SPACE},
+-    {"tab", SR_KEY_TAB},
+-    {"backspace", SR_KEY_BACKSPACE},
+-    {"left_ctrl", SR_KEY_LEFT_CTRL},
+-    {"right_ctrl", SR_KEY_RIGHT_CTRL},
++#define SR_INPUT_KEY_NAME(id, name, sdl, scan, label) {name, SR_KEY_##id},
++    SR_INPUT_NAMED_KEYS(SR_INPUT_KEY_NAME)
++#undef SR_INPUT_KEY_NAME
+ };
+ 
+ static const NameValue s_pad_names[] = {
+@@ -243,11 +237,9 @@ static void shooter_mouse_defaults(SrInputConfig *config) {
+ }
+ 
+ #if SR_MENU_MOUSE_DEFAULTS
+-/* Menu layout: left confirms, right goes back, the wheel moves the selection. */
++/* Menu layout: left confirms and right goes back. The wheel does nothing until it is bound. */
+ static void menu_mouse_defaults(SrInputConfig *config) {
+     memset(config->mouse, 0, sizeof(config->mouse));
+-    binding_set(&config->mouse[SR_INPUT_UP], SR_MOUSE_SCROLL_UP, 0, 0, 0);
+-    binding_set(&config->mouse[SR_INPUT_DOWN], SR_MOUSE_SCROLL_DOWN, 0, 0, 0);
+     binding_set(&config->mouse[SR_INPUT_L], SR_MOUSE_X1, 0, 0, 0);
+     binding_set(&config->mouse[SR_INPUT_R], SR_MOUSE_X2, 0, 0, 0);
+     binding_set(&config->mouse[SR_INPUT_TRIANGLE], SR_MOUSE_MIDDLE, 0, 0, 0);
+@@ -256,11 +248,26 @@ static void menu_mouse_defaults(SrInputConfig *config) {
+ }
+ #endif
+ 
++/* The shooter keys every config up to v4 was written with. */
++static void shooter_keyboard_defaults(SrInputConfig *config) {
++    binding_set(&config->keyboard[SR_INPUT_START], SR_KEY_ENTER, 0, 0, 0);
++    binding_set(&config->keyboard[SR_INPUT_CIRCLE], 'G', 0, 0, 0);
++    binding_set(&config->keyboard[SR_INPUT_CROSS], SR_KEY_SPACE, 0, 0, 0);
++}
++
++#if SR_MENU_MOUSE_DEFAULTS
++/* Menu layout: Enter or Space confirms and Backspace goes back. */
++static void menu_keyboard_defaults(SrInputConfig *config) {
++    binding_set(&config->keyboard[SR_INPUT_START], SR_KEY_TAB, 0, 0, 0);
++    binding_set(&config->keyboard[SR_INPUT_CIRCLE], SR_KEY_ENTER, SR_KEY_SPACE, 0, 0);
++    binding_set(&config->keyboard[SR_INPUT_CROSS], SR_KEY_BACKSPACE, 0, 0, 0);
++}
++#endif
++
+ void sr_input_config_defaults(SrInputConfig *config) {
+     memset(config, 0, sizeof(*config));
+     binding_set(&config->keyboard[SR_INPUT_SELECT],
+                 SR_KEY_LEFT_SHIFT, SR_KEY_RIGHT_SHIFT, 0, 0);
+-    binding_set(&config->keyboard[SR_INPUT_START], SR_KEY_ENTER, 0, 0, 0);
+     binding_set(&config->keyboard[SR_INPUT_UP], SR_KEY_UP, 0, 0, 0);
+     binding_set(&config->keyboard[SR_INPUT_RIGHT], SR_KEY_RIGHT, 0, 0, 0);
+     binding_set(&config->keyboard[SR_INPUT_DOWN], SR_KEY_DOWN, 0, 0, 0);
+@@ -268,14 +275,14 @@ void sr_input_config_defaults(SrInputConfig *config) {
+     binding_set(&config->keyboard[SR_INPUT_L], 'Q', 0, 0, 0);
+     binding_set(&config->keyboard[SR_INPUT_R], 'E', 0, 0, 0);
+     binding_set(&config->keyboard[SR_INPUT_TRIANGLE], 'R', 0, 0, 0);
+-    binding_set(&config->keyboard[SR_INPUT_CIRCLE], 'G', 0, 0, 0);
+-    binding_set(&config->keyboard[SR_INPUT_CROSS], SR_KEY_SPACE, 0, 0, 0);
+     binding_set(&config->keyboard[SR_INPUT_SQUARE], 'F', 0, 0, 0);
+ 
+ #if SR_MENU_MOUSE_DEFAULTS
+     menu_mouse_defaults(config);
++    menu_keyboard_defaults(config);
+ #else
+     shooter_mouse_defaults(config);
++    shooter_keyboard_defaults(config);
+ #endif
+ 
+     binding_set(&config->gamepad[SR_INPUT_SELECT], SR_PAD_BACK, 0, 0, 0);
+@@ -333,6 +340,7 @@ void sr_input_config_apply_twin_stick_defaults(SrInputConfig *config) {
+ 
+ static void legacy_defaults(SrInputConfig *config) {
+     sr_input_config_defaults(config);
++    shooter_keyboard_defaults(config);
+     binding_set(&config->keyboard[SR_INPUT_R], 'W', 0, 0, 0);
+     binding_set(&config->keyboard[SR_INPUT_TRIANGLE], 'S', 0, 0, 0);
+     binding_set(&config->keyboard[SR_INPUT_CIRCLE], 'Z', 0, 0, 0);
+@@ -534,6 +542,8 @@ int sr_input_config_parse(
+             setting = SETTING_AIM_INVERT_X;
+         } else if (text_equal(name, "aim.invert_y")) {
+             setting = SETTING_AIM_INVERT_Y;
++        } else if (text_equal(name, "controls.swap_confirm")) {
++            setting = SETTING_SWAP_CONFIRM;
+         }
+         if (setting < 0) {
+             set_error(error, error_size, line_number, "unknown setting", name);
+@@ -555,7 +565,8 @@ int sr_input_config_parse(
+             text_equal(name, "twin_stick.enabled") ||
+             text_equal(name, "movement.invert_y") ||
+             text_equal(name, "aim.invert_x") ||
+-            text_equal(name, "aim.invert_y")) {
++            text_equal(name, "aim.invert_y") ||
++            text_equal(name, "controls.swap_confirm")) {
+             int parsed;
+             if (text_equal(value, "true") || strcmp(value, "1") == 0)
+                 parsed = 1;
+@@ -575,6 +586,8 @@ int sr_input_config_parse(
+                 config->movement_invert_y = parsed;
+             else if (text_equal(name, "aim.invert_x"))
+                 config->aim_invert_x = parsed;
++            else if (text_equal(name, "controls.swap_confirm"))
++                config->swap_confirm = parsed;
+             else
+                 config->aim_invert_y = parsed;
+         } else {
+@@ -634,13 +647,23 @@ uint32_t sr_input_config_buttons(
+     SrInputDownFn mouse_down, void *mouse_context,
+     SrInputDownFn pad_down, void *pad_context) {
+     uint32_t buttons = 0;
++    uint32_t mouse_buttons = 0;
+     for (int i = 0; i < SR_INPUT_ACTIONS; i++) {
+         if (binding_down(&config->keyboard[i], key_down, key_context) ||
+-            binding_down(&config->mouse[i], mouse_down, mouse_context) ||
+             binding_down(&config->gamepad[i], pad_down, pad_context))
+             buttons |= s_action_bits[i];
++        if (binding_down(&config->mouse[i], mouse_down, mouse_context))
++            mouse_buttons |= s_action_bits[i];
++    }
++    /* The mouse keeps left to confirm and right to go back. */
++    if (config->swap_confirm) {
++        uint32_t circle = buttons & PSP_CTRL_CIRCLE;
++        uint32_t cross = buttons & PSP_CTRL_CROSS;
++        buttons &= ~(PSP_CTRL_CIRCLE | PSP_CTRL_CROSS);
++        if (circle) buttons |= PSP_CTRL_CROSS;
++        if (cross) buttons |= PSP_CTRL_CIRCLE;
+     }
+-    return buttons;
++    return buttons | mouse_buttons;
+ }
+ 
+ void sr_input_config_keyboard_axis(
+@@ -924,6 +947,13 @@ static int write_config(FILE *file, const SrInputConfig *config) {
+             config->invert_y ? "true" : "false") <= 0) {
+         return 0;
+     }
++    if (config->swap_confirm &&
++        fprintf(
++            file,
++            "# Cross confirms and Circle goes back, on the keyboard and gamepad\n"
++            "controls.swap_confirm = true\n") <= 0) {
++        return 0;
++    }
+ #if SR_ENABLE_KZL_TWIN_STICK
+     return fprintf(
+                file,
+@@ -1033,6 +1063,22 @@ static int upgrade_mouse_bindings(SrInputConfig *config, const char *text) {
+     menu_mouse_defaults(config);
+     return 1;
+ }
++
++/* The same for the keys, but only when none of the keys was changed. */
++static int upgrade_keyboard_bindings(SrInputConfig *config, const char *text) {
++    SrInputConfig old;
++    if (!strstr(text, "# KZL input config v") ||
++        strstr(text, INPUT_CONFIG_HEADER))
++        return 0;
++    sr_input_config_defaults(&old);
++    shooter_keyboard_defaults(&old);
++    for (int i = 0; i < SR_INPUT_ACTIONS; i++)
++        if (!binding_equal(&config->keyboard[i], &old.keyboard[i])) return 0;
++    for (int i = 0; i < SR_INPUT_ANALOG_DIRECTIONS; i++)
++        if (!binding_equal(&config->analog_keyboard[i], &old.analog_keyboard[i])) return 0;
++    menu_keyboard_defaults(config);
++    return 1;
++}
+ #endif
+ 
+ static int is_legacy_default_config(const SrInputConfig *config) {
+@@ -1091,7 +1137,8 @@ static int is_default_config(const SrInputConfig *config) {
+            config->aim_deadzone == defaults.aim_deadzone &&
+            config->aim_curve == defaults.aim_curve &&
+            config->aim_invert_x == defaults.aim_invert_x &&
+-           config->aim_invert_y == defaults.aim_invert_y;
++           config->aim_invert_y == defaults.aim_invert_y &&
++           config->swap_confirm == defaults.swap_confirm;
+ }
+ 
+ int sr_input_init(void) {
+@@ -1148,8 +1195,11 @@ int sr_input_init(void) {
+     int version_three = strstr(text, "# KZL input config v3") != NULL;
+     int ok = sr_input_config_parse(&parsed, text, error, sizeof(error));
+ #if SR_MENU_MOUSE_DEFAULTS
+-    int mouse_upgraded =
+-        ok && !required && upgrade_mouse_bindings(&parsed, text);
++    int upgraded = 0;
++    if (ok && !required) {
++        upgraded = upgrade_mouse_bindings(&parsed, text);
++        upgraded |= upgrade_keyboard_bindings(&parsed, text);
++    }
+ #endif
+     free(text);
+     if (!ok) {
+@@ -1176,11 +1226,11 @@ int sr_input_init(void) {
+     s_config = parsed;
+     s_initialized = 1;
+ #if SR_MENU_MOUSE_DEFAULTS
+-    if (mouse_upgraded) {
++    if (upgraded) {
+         if (sr_input_config_save(&parsed, error, sizeof(error)))
+-            fprintf(stderr, "input: updated the default mouse buttons\n");
++            fprintf(stderr, "input: updated the default keys and mouse buttons\n");
+         else
+-            fprintf(stderr, "input: updated mouse buttons not saved: %s\n", error);
++            fprintf(stderr, "input: updated keys and mouse buttons not saved: %s\n", error);
+     }
+ #endif
+     fprintf(
+@@ -1255,6 +1305,178 @@ const SrInputConfig *sr_input_config_get(void) {
+     return s_initialized ? &s_config : NULL;
+ }
+ 
++int sr_input_set_swap_confirm(int swap, char *error, size_t error_size) {
++    SrInputConfig changed = s_config;
++    changed.swap_confirm = swap != 0;
++    s_config.swap_confirm = changed.swap_confirm;
++    return sr_input_config_save(&changed, error, error_size);
++}
++
++static int s_active_device = SR_DEVICE_KEYBOARD;
++static int s_active_pad_style;
++
++void sr_input_note_device(int device, int pad_style) {
++    s_active_device = device;
++    s_active_pad_style = pad_style;
++}
++
++int sr_input_active_device(int *pad_style) {
++    if (pad_style) *pad_style = s_active_pad_style;
++    return s_active_device;
++}
++
++SrInputBinding *sr_input_config_binding(SrInputConfig *config, int device, int slot) {
++    if (!config || slot < 0 || slot >= SR_INPUT_SLOTS) return NULL;
++    if (slot >= SR_INPUT_ACTIONS)
++        return device == SR_DEVICE_KEYBOARD
++            ? &config->analog_keyboard[slot - SR_INPUT_ACTIONS] : NULL;
++    switch (device) {
++    case SR_DEVICE_KEYBOARD: return &config->keyboard[slot];
++    case SR_DEVICE_MOUSE: return &config->mouse[slot];
++    case SR_DEVICE_GAMEPAD: return &config->gamepad[slot];
++    default: return NULL;
++    }
++}
++
++static int find_value(const SrInputBinding *binding, int value) {
++    for (int i = 0; i < binding->count; i++)
++        if (binding->values[i] == value) return i;
++    return -1;
++}
++
++int sr_input_config_bind(
++    SrInputConfig *config, int device, int slot, int value, int keep_others) {
++    SrInputBinding *binding = sr_input_config_binding(config, device, slot);
++    if (!binding || value <= 0) return 0;
++    if (!keep_others) {
++        binding_set(binding, value, 0, 0, 0);
++        return 1;
++    }
++    if (find_value(binding, value) >= 0) return 1;
++    if (binding->count >= SR_INPUT_MAX_BINDINGS) return 0;
++    binding->values[binding->count++] = value;
++    return 1;
++}
++
++void sr_input_config_unbind(SrInputConfig *config, int device, int slot, int value) {
++    SrInputBinding *binding = sr_input_config_binding(config, device, slot);
++    int found = binding ? find_value(binding, value) : -1;
++    if (found < 0) return;
++    for (int i = found; i + 1 < binding->count; i++)
++        binding->values[i] = binding->values[i + 1];
++    binding->values[--binding->count] = 0;
++}
++
++int sr_input_config_clash(
++    const SrInputConfig *config, int device, int slot, int value, int after) {
++    for (int other = after + 1; other < SR_INPUT_SLOTS; other++) {
++        const SrInputBinding *binding =
++            sr_input_config_binding((SrInputConfig *)config, device, other);
++        if (other != slot && binding && find_value(binding, value) >= 0) return other;
++    }
++    return -1;
++}
++
++void sr_input_config_reset_device(SrInputConfig *config, int device) {
++    SrInputConfig defaults;
++    sr_input_config_defaults(&defaults);
++    for (int slot = 0; slot < SR_INPUT_SLOTS; slot++) {
++        SrInputBinding *binding = sr_input_config_binding(config, device, slot);
++        if (binding) *binding = *sr_input_config_binding(&defaults, device, slot);
++    }
++}
++
++static const uint16_t s_key_scancodes[] = {
++#define SR_INPUT_KEY_SCAN(id, name, sdl, scan, label) scan,
++    SR_INPUT_NAMED_KEYS(SR_INPUT_KEY_SCAN)
++#undef SR_INPUT_KEY_SCAN
++};
++static const char s_row_keys[] =
++    "\0\0" "1234567890" "\0\0\0\0" "QWERTYUIOP" "\0\0\0\0" "ASDFGHJKL"
++    "\0\0\0\0\0" "ZXCVBNM";
++
++int sr_input_key_scancode(int key) {
++    if (key > SR_KEY_NAMED_FIRST && key < SR_KEY_END_OF_LIST)
++        return s_key_scancodes[key - SR_KEY_NAMED_FIRST - 1];
++    for (int i = 0; key > 0 && i < (int)sizeof(s_row_keys); i++)
++        if (s_row_keys[i] == key) return i;
++    return 0;
++}
++
++int sr_input_key_from_scancode(int scancode) {
++    if (scancode > 0 && scancode < (int)sizeof(s_row_keys) && s_row_keys[scancode])
++        return s_row_keys[scancode];
++    for (int key = SR_KEY_NAMED_FIRST + 1; key < SR_KEY_END_OF_LIST; key++)
++        if (s_key_scancodes[key - SR_KEY_NAMED_FIRST - 1] == scancode) return key;
++    return SR_KEY_NONE;
++}
++
++const char *sr_input_value_label(int device, int value, int pad_style) {
++    static const char *const mouse[] = {
++        "", "Left click", "Right click", "Middle click", "Side button 1",
++        "Side button 2", "Wheel up", "Wheel down"};
++    static const char *const pads[4][SR_PAD_RIGHT_STICK + 1] = {
++        {"", "Bottom button", "Right button", "Left button", "Top button", "Start", "Back",
++         "Left shoulder", "Right shoulder", "Left trigger", "Right trigger",
++         "D-pad up", "D-pad right", "D-pad down", "D-pad left", "Left stick", "Right stick"},
++        {"", "A", "B", "X", "Y", "Menu", "View", "LB", "RB", "LT", "RT",
++         "D-pad up", "D-pad right", "D-pad down", "D-pad left", "LS", "RS"},
++        {"", "Cross", "Circle", "Square", "Triangle", "Options", "Create", "L1", "R1", "L2", "R2",
++         "D-pad up", "D-pad right", "D-pad down", "D-pad left", "L3", "R3"},
++        {"", "B", "A", "Y", "X", "+", "-", "L", "R", "ZL", "ZR",
++         "D-pad up", "D-pad right", "D-pad down", "D-pad left", "Left stick", "Right stick"}};
++    static const char *const keys[] = {
++#define SR_INPUT_KEY_LABEL(id, name, sdl, scan, label) label,
++        SR_INPUT_NAMED_KEYS(SR_INPUT_KEY_LABEL)
++#undef SR_INPUT_KEY_LABEL
++    };
++    static char characters[128][2];
++    if (device == SR_DEVICE_MOUSE)
++        return value > 0 && value <= SR_MOUSE_SCROLL_DOWN ? mouse[value] : "";
++    if (device == SR_DEVICE_GAMEPAD) {
++        if (pad_style < 0 || pad_style > SR_PAD_STYLE_NINTENDO) pad_style = 0;
++        return value > 0 && value <= SR_PAD_RIGHT_STICK ? pads[pad_style][value] : "";
++    }
++    if (value > SR_KEY_NAMED_FIRST && value < SR_KEY_END_OF_LIST) {
++        const char *label = keys[value - SR_KEY_NAMED_FIRST - 1];
++        /* Punctuation moves between keyboard layouts, so show what this one has there. */
++        if (!label[1]) {
++            UINT local = MapVirtualKeyA(
++                MapVirtualKeyA((UINT)sr_input_key_scancode(value), MAPVK_VSC_TO_VK),
++                MAPVK_VK_TO_CHAR);
++            if (local > ' ' && local < 128) {
++                characters[local][0] = (char)local;
++                return characters[local];
++            }
++        }
++        return label;
++    }
++    if (value > 0 && value < 128) {
++        characters[value][0] = (char)value;
++        return characters[value];
++    }
++    return "";
++}
++
++int sr_input_config_label(
++    const SrInputConfig *config, int device, int slot, int pad_style,
++    char *text, size_t text_size) {
++    const SrInputBinding *binding =
++        sr_input_config_binding((SrInputConfig *)config, device, slot);
++    size_t used = 0;
++    if (!text || !text_size) return 0;
++    text[0] = 0;
++    if (!binding) return 0;
++    for (int i = 0; i < binding->count; i++) {
++        int written = snprintf(
++            text + used, text_size - used, "%s%s", i ? " / " : "",
++            sr_input_value_label(device, binding->values[i], pad_style));
++        if (written < 0 || (size_t)written >= text_size - used) return 0;
++        used += (size_t)written;
++    }
++    return 1;
++}
++
+ int sr_input_config_save(
+     const SrInputConfig *config,
+     char *error,
+diff --git a/src/rt/input_config.h b/src/rt/input_config.h
+index e298ed0..e0bc7e8 100644
+--- a/src/rt/input_config.h
++++ b/src/rt/input_config.h
+@@ -1,6 +1,8 @@
+ #ifndef PSP_RECOMP_INPUT_CONFIG_H
+ #define PSP_RECOMP_INPUT_CONFIG_H
+ 
++#include "input_keys.h"
++
+ #include <stddef.h>
+ #include <stdint.h>
+ 
+@@ -36,20 +38,31 @@ enum SrInputAnalogDirection {
+ 
+ enum SrInputKey {
+     SR_KEY_NONE = 0,
+-    SR_KEY_ENTER = 256,
+-    SR_KEY_LEFT_SHIFT,
+-    SR_KEY_RIGHT_SHIFT,
+-    SR_KEY_UP,
+-    SR_KEY_RIGHT,
+-    SR_KEY_DOWN,
+-    SR_KEY_LEFT,
+-    SR_KEY_SPACE,
+-    SR_KEY_TAB,
+-    SR_KEY_BACKSPACE,
+-    SR_KEY_LEFT_CTRL,
+-    SR_KEY_RIGHT_CTRL,
++    SR_KEY_NAMED_FIRST = 255,
++#define SR_INPUT_KEY_ENUM(id, name, sdl, scan, label) SR_KEY_##id,
++    SR_INPUT_NAMED_KEYS(SR_INPUT_KEY_ENUM)
++#undef SR_INPUT_KEY_ENUM
++    SR_KEY_END_OF_LIST,
++};
++
++/* The device whose bindings are meant, and whose button names are shown. */
++enum SrInputDevice {
++    SR_DEVICE_KEYBOARD,
++    SR_DEVICE_MOUSE,
++    SR_DEVICE_GAMEPAD,
++    SR_INPUT_DEVICES,
+ };
+ 
++enum SrInputPadStyle {
++    SR_PAD_STYLE_GENERIC,
++    SR_PAD_STYLE_XBOX,
++    SR_PAD_STYLE_PLAYSTATION,
++    SR_PAD_STYLE_NINTENDO,
++};
++
++/* Binding slots: the twelve buttons, then the four stick directions (keyboard only). */
++#define SR_INPUT_SLOTS (SR_INPUT_ACTIONS + SR_INPUT_ANALOG_DIRECTIONS)
++
+ enum SrInputPad {
+     SR_PAD_NONE = 0,
+     SR_PAD_SOUTH,
+@@ -116,6 +129,7 @@ typedef struct SrInputConfig {
+     double aim_curve;
+     int aim_invert_x;
+     int aim_invert_y;
++    int swap_confirm;       /* keyboard and gamepad: Cross confirms, Circle goes back */
+ } SrInputConfig;
+ 
+ typedef int (*SrInputDownFn)(void *context, int value);
+@@ -143,6 +157,23 @@ uint32_t sr_input_config_gamepad_sticks(
+     uint8_t *lx,
+     uint8_t *ly);
+ 
++/* Change one binding. These are what a settings screen calls: edit a copy, then save it. */
++SrInputBinding *sr_input_config_binding(SrInputConfig *config, int device, int slot);
++int sr_input_config_bind(
++    SrInputConfig *config, int device, int slot, int value, int keep_others);
++void sr_input_config_unbind(SrInputConfig *config, int device, int slot, int value);
++/* The next slot after `after` (-1 to start) that also uses the value, or -1. */
++int sr_input_config_clash(
++    const SrInputConfig *config, int device, int slot, int value, int after);
++void sr_input_config_reset_device(SrInputConfig *config, int device);
++/* PC scancodes, for reading the keyboard without SDL: 0x100 marks an extended key. */
++int sr_input_key_scancode(int key);
++int sr_input_key_from_scancode(int scancode);
++const char *sr_input_value_label(int device, int value, int pad_style);
++int sr_input_config_label(
++    const SrInputConfig *config, int device, int slot, int pad_style,
++    char *text, size_t text_size);
++
+ int sr_input_init(void);
+ uint32_t sr_input_buttons(
+     SrInputDownFn key_down, void *key_context,
+@@ -160,6 +191,11 @@ void sr_input_gamepad_disconnected(void);
+ int sr_input_twin_stick_enabled(void);
+ int sr_input_twin_stick_aim(float *x, float *y);
+ const SrInputConfig *sr_input_config_get(void);
++/* The swap can be changed while the game runs. */
++int sr_input_set_swap_confirm(int swap, char *error, size_t error_size);
++/* The device used last, for on-screen button names. */
++void sr_input_note_device(int device, int pad_style);
++int sr_input_active_device(int *pad_style);
+ const char *sr_input_action_name(int action);
+ int sr_input_config_format_gamepad_binding(
+     const SrInputConfig *config,
+diff --git a/src/rt/input_keys.h b/src/rt/input_keys.h
+new file mode 100644
+index 0000000..255324b
+--- /dev/null
++++ b/src/rt/input_keys.h
+@@ -0,0 +1,67 @@
++#ifndef PSP_RECOMP_INPUT_KEYS_H
++#define PSP_RECOMP_INPUT_KEYS_H
++
++/* Every named key: enum suffix, input.ini name, SDL scancode suffix, PC set 1 scancode
++ * (0x100 marks an extended key), label. Keys are positions, named as on a US keyboard, and
++ * letters and digits use their own character. Escape, F10 and F11 belong to the window. */
++#define SR_INPUT_NAMED_KEYS(X) \
++    X(ENTER, "enter", RETURN, 0x01c, "Enter") \
++    X(LEFT_SHIFT, "left_shift", LSHIFT, 0x02a, "Left Shift") \
++    X(RIGHT_SHIFT, "right_shift", RSHIFT, 0x036, "Right Shift") \
++    X(UP, "up", UP, 0x148, "Up") \
++    X(RIGHT, "right", RIGHT, 0x14d, "Right") \
++    X(DOWN, "down", DOWN, 0x150, "Down") \
++    X(LEFT, "left", LEFT, 0x14b, "Left") \
++    X(SPACE, "space", SPACE, 0x039, "Space") \
++    X(TAB, "tab", TAB, 0x00f, "Tab") \
++    X(BACKSPACE, "backspace", BACKSPACE, 0x00e, "Backspace") \
++    X(LEFT_CTRL, "left_ctrl", LCTRL, 0x01d, "Left Ctrl") \
++    X(RIGHT_CTRL, "right_ctrl", RCTRL, 0x11d, "Right Ctrl") \
++    X(LEFT_ALT, "left_alt", LALT, 0x038, "Left Alt") \
++    X(RIGHT_ALT, "right_alt", RALT, 0x138, "Right Alt") \
++    X(CAPS_LOCK, "caps_lock", CAPSLOCK, 0x03a, "Caps Lock") \
++    X(INSERT, "insert", INSERT, 0x152, "Insert") \
++    X(DELETE, "delete", DELETE, 0x153, "Delete") \
++    X(HOME, "home", HOME, 0x147, "Home") \
++    X(END, "end", END, 0x14f, "End") \
++    X(PAGE_UP, "page_up", PAGEUP, 0x149, "Page Up") \
++    X(PAGE_DOWN, "page_down", PAGEDOWN, 0x151, "Page Down") \
++    X(MINUS, "minus", MINUS, 0x00c, "-") \
++    X(EQUALS, "equals", EQUALS, 0x00d, "=") \
++    X(LEFT_BRACKET, "left_bracket", LEFTBRACKET, 0x01a, "[") \
++    X(RIGHT_BRACKET, "right_bracket", RIGHTBRACKET, 0x01b, "]") \
++    X(BACKSLASH, "backslash", BACKSLASH, 0x02b, "\\") \
++    X(ISO_BACKSLASH, "iso_backslash", NONUSBACKSLASH, 0x056, "\\") \
++    X(SEMICOLON, "semicolon", SEMICOLON, 0x027, ";") \
++    X(APOSTROPHE, "apostrophe", APOSTROPHE, 0x028, "'") \
++    X(GRAVE, "grave", GRAVE, 0x029, "`") \
++    X(COMMA, "comma", COMMA, 0x033, ",") \
++    X(PERIOD, "period", PERIOD, 0x034, ".") \
++    X(SLASH, "slash", SLASH, 0x035, "/") \
++    X(NUMPAD_0, "numpad_0", KP_0, 0x052, "Num 0") \
++    X(NUMPAD_1, "numpad_1", KP_1, 0x04f, "Num 1") \
++    X(NUMPAD_2, "numpad_2", KP_2, 0x050, "Num 2") \
++    X(NUMPAD_3, "numpad_3", KP_3, 0x051, "Num 3") \
++    X(NUMPAD_4, "numpad_4", KP_4, 0x04b, "Num 4") \
++    X(NUMPAD_5, "numpad_5", KP_5, 0x04c, "Num 5") \
++    X(NUMPAD_6, "numpad_6", KP_6, 0x04d, "Num 6") \
++    X(NUMPAD_7, "numpad_7", KP_7, 0x047, "Num 7") \
++    X(NUMPAD_8, "numpad_8", KP_8, 0x048, "Num 8") \
++    X(NUMPAD_9, "numpad_9", KP_9, 0x049, "Num 9") \
++    X(NUMPAD_PLUS, "numpad_plus", KP_PLUS, 0x04e, "Num +") \
++    X(NUMPAD_MINUS, "numpad_minus", KP_MINUS, 0x04a, "Num -") \
++    X(NUMPAD_MULTIPLY, "numpad_multiply", KP_MULTIPLY, 0x037, "Num *") \
++    X(NUMPAD_DIVIDE, "numpad_divide", KP_DIVIDE, 0x135, "Num /") \
++    X(NUMPAD_PERIOD, "numpad_period", KP_PERIOD, 0x053, "Num .") \
++    X(F1, "f1", F1, 0x03b, "F1") \
++    X(F2, "f2", F2, 0x03c, "F2") \
++    X(F3, "f3", F3, 0x03d, "F3") \
++    X(F4, "f4", F4, 0x03e, "F4") \
++    X(F5, "f5", F5, 0x03f, "F5") \
++    X(F6, "f6", F6, 0x040, "F6") \
++    X(F7, "f7", F7, 0x041, "F7") \
++    X(F8, "f8", F8, 0x042, "F8") \
++    X(F9, "f9", F9, 0x043, "F9") \
++    X(F12, "f12", F12, 0x058, "F12")
++
++#endif
+diff --git a/src/rt/input_sdl.h b/src/rt/input_sdl.h
+index 50afd03..488ee4b 100644
+--- a/src/rt/input_sdl.h
++++ b/src/rt/input_sdl.h
+@@ -14,18 +14,10 @@ static inline SDL_Scancode sr_input_sdl_scancode(int key) {
+         return (SDL_Scancode)(SDL_SCANCODE_1 + key - '1');
+     }
+     switch (key) {
+-    case SR_KEY_ENTER: return SDL_SCANCODE_RETURN;
+-    case SR_KEY_LEFT_SHIFT: return SDL_SCANCODE_LSHIFT;
+-    case SR_KEY_RIGHT_SHIFT: return SDL_SCANCODE_RSHIFT;
+-    case SR_KEY_UP: return SDL_SCANCODE_UP;
+-    case SR_KEY_RIGHT: return SDL_SCANCODE_RIGHT;
+-    case SR_KEY_DOWN: return SDL_SCANCODE_DOWN;
+-    case SR_KEY_LEFT: return SDL_SCANCODE_LEFT;
+-    case SR_KEY_SPACE: return SDL_SCANCODE_SPACE;
+-    case SR_KEY_TAB: return SDL_SCANCODE_TAB;
+-    case SR_KEY_BACKSPACE: return SDL_SCANCODE_BACKSPACE;
+-    case SR_KEY_LEFT_CTRL: return SDL_SCANCODE_LCTRL;
+-    case SR_KEY_RIGHT_CTRL: return SDL_SCANCODE_RCTRL;
++#define SR_INPUT_KEY_SCANCODE(id, name, sdl, scan, label) \
++    case SR_KEY_##id: return SDL_SCANCODE_##sdl;
++    SR_INPUT_NAMED_KEYS(SR_INPUT_KEY_SCANCODE)
++#undef SR_INPUT_KEY_SCANCODE
+     default: return SDL_SCANCODE_UNKNOWN;
+     }
+ }
+@@ -120,4 +112,123 @@ static inline int sr_input_sdl_pad_down(void *context, int button) {
+     }
+ }
+ 
++/* Every connected gamepad is open; the one used last is in control. */
++#define SR_SDL_PADS 8
++
++typedef struct SrSdlPads {
++    SDL_Gamepad *open[SR_SDL_PADS];
++    int count;
++    int active;
++    Uint64 pointer_used;    /* when the mouse last moved or clicked */
++    int pointer_hidden;
++} SrSdlPads;
++
++static inline SDL_Gamepad *sr_sdl_pads_active(const SrSdlPads *pads) {
++    return pads->count ? pads->open[pads->active] : NULL;
++}
++
++static inline int sr_sdl_pad_style(SDL_Gamepad *pad) {
++    switch (SDL_GetGamepadType(pad)) {
++    case SDL_GAMEPAD_TYPE_XBOX360:
++    case SDL_GAMEPAD_TYPE_XBOXONE: return SR_PAD_STYLE_XBOX;
++    case SDL_GAMEPAD_TYPE_PS3:
++    case SDL_GAMEPAD_TYPE_PS4:
++    case SDL_GAMEPAD_TYPE_PS5: return SR_PAD_STYLE_PLAYSTATION;
++    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO:
++    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT:
++    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT:
++    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR: return SR_PAD_STYLE_NINTENDO;
++    default: return SR_PAD_STYLE_GENERIC;
++    }
++}
++
++/* Show the pointer while the mouse is in use, and hide it soon after. */
++#define SR_SDL_POINTER_IDLE_MS 3000
++
++static inline void sr_sdl_pointer_update(SrSdlPads *pads) {
++    int hidden = SDL_GetTicks() - pads->pointer_used > SR_SDL_POINTER_IDLE_MS ||
++                 sr_input_active_device(NULL) != SR_DEVICE_MOUSE;
++    if (hidden == pads->pointer_hidden) return;
++    pads->pointer_hidden = hidden;
++    if (hidden) SDL_HideCursor();
++    else SDL_ShowCursor();
++}
++
++static inline int sr_sdl_pads_find(const SrSdlPads *pads, SDL_JoystickID id) {
++    for (int i = 0; i < pads->count; i++)
++        if (SDL_GetGamepadID(pads->open[i]) == id) return i;
++    return -1;
++}
++
++static inline void sr_sdl_pads_add(SrSdlPads *pads, SDL_JoystickID id) {
++    SDL_Gamepad *pad;
++    if (pads->count >= SR_SDL_PADS || sr_sdl_pads_find(pads, id) >= 0) return;
++    pad = SDL_OpenGamepad(id);
++    if (!pad) {
++        SDL_Log("gamepad: cannot open: %s", SDL_GetError());
++        return;
++    }
++    pads->open[pads->count++] = pad;
++}
++
++static inline void sr_sdl_pads_open_all(SrSdlPads *pads) {
++    int count = 0;
++    SDL_JoystickID *ids = SDL_GetGamepads(&count);
++    for (int i = 0; ids && i < count; i++) sr_sdl_pads_add(pads, ids[i]);
++    SDL_free(ids);
++}
++
++static inline void sr_sdl_pads_close_all(SrSdlPads *pads) {
++    for (int i = 0; i < pads->count; i++) SDL_CloseGamepad(pads->open[i]);
++    memset(pads, 0, sizeof(*pads));
++}
++
++/* Feed every event here: it opens and closes pads as they come and go, and notes which device
++ * the player is using. Small stick drift and mouse jitter do not count as use. */
++static inline void sr_sdl_device_event(
++    SrSdlPads *pads, SDL_Window *window, const SDL_Event *event) {
++    int index = -1;
++    int focused = !window || (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS) != 0;
++    switch (event->type) {
++    case SDL_EVENT_GAMEPAD_ADDED:
++        sr_sdl_pads_add(pads, event->gdevice.which);
++        return;
++    case SDL_EVENT_GAMEPAD_REMOVED:
++        index = sr_sdl_pads_find(pads, event->gdevice.which);
++        if (index < 0) return;
++        SDL_CloseGamepad(pads->open[index]);
++        pads->count--;
++        for (int i = index; i < pads->count; i++) pads->open[i] = pads->open[i + 1];
++        pads->open[pads->count] = NULL;
++        if (index < pads->active) pads->active--;
++        else if (index == pads->active) pads->active = 0;
++        return;
++    case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
++        index = sr_sdl_pads_find(pads, event->gbutton.which);
++        break;
++    case SDL_EVENT_GAMEPAD_AXIS_MOTION:
++        if (event->gaxis.value > 16000 || event->gaxis.value < -16000)
++            index = sr_sdl_pads_find(pads, event->gaxis.which);
++        break;
++    case SDL_EVENT_KEY_DOWN:
++        if (focused && !event->key.repeat) sr_input_note_device(SR_DEVICE_KEYBOARD, 0);
++        return;
++    case SDL_EVENT_MOUSE_BUTTON_DOWN:
++    case SDL_EVENT_MOUSE_MOTION:
++        if (!focused) return;
++        if (event->type == SDL_EVENT_MOUSE_MOTION &&
++            sr_input_active_device(NULL) != SR_DEVICE_MOUSE &&
++            SDL_fabsf(event->motion.xrel) + SDL_fabsf(event->motion.yrel) < 4.0f)
++            return;
++        pads->pointer_used = SDL_GetTicks();
++        sr_input_note_device(SR_DEVICE_MOUSE, 0);
++        return;
++    default:
++        return;
++    }
++    if (index < 0) return;
++    pads->active = index;
++    sr_input_note_device(SR_DEVICE_GAMEPAD, sr_sdl_pad_style(pads->open[index]));
++}
++
+ #endif
+diff --git a/src/rt/input_settings.c b/src/rt/input_settings.c
+index 9ffd9c8..cf93be9 100644
+--- a/src/rt/input_settings.c
++++ b/src/rt/input_settings.c
+@@ -4,8 +4,11 @@
+ #include "input_settings.h"
+ 
+ #include "input_config.h"
++#if defined(SR_D3D12) || defined(SR_SDL3VK)
++#include "input_sdl.h"
++#define SETTINGS_GAMEPAD 1
++#endif
+ 
+-#include <stdarg.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+@@ -19,26 +22,48 @@
+ #define IDC_AIM_INVERT_X 1201
+ #define IDC_AIM_INVERT_Y 1202
+ #define IDC_LAUNCH_GAME 1203
+-#define IDC_GAMEPAD_BINDING_BASE 1300
++#define IDC_SWAP_CONFIRM 1204
++#define IDC_RESET 1205
++#define IDC_STATUS 1206
++#define IDC_CELL_BASE 1300
++
++#define CAPTURE_TIMER 1
++#define CAPTURE_TIMER_MS 15
++#define CAPTURE_SECONDS 8
+ 
++#define LABEL_X 16
++#define LABEL_WIDTH 150
++#define CELL_X 172
++#define CELL_WIDTH 168
++#define CELL_STEP 174
++#define ROW_STEP 26
++#define CLIENT_WIDTH 706
+ #if SR_ENABLE_KZL_TWIN_STICK
+-#define GAMEPAD_HEADER_Y 52
+-#define GAMEPAD_ROW_Y 80
+-#define GAMEPAD_EXAMPLES_Y 292
+-#define INPUT_DIALOG_BUTTON_Y 334
+-#define INPUT_DIALOG_HEIGHT 266
++#define HEADER_Y 44
+ #else
+-#define GAMEPAD_HEADER_Y 16
+-#define GAMEPAD_ROW_Y 44
+-#define GAMEPAD_EXAMPLES_Y 256
+-#define INPUT_DIALOG_BUTTON_Y 298
+-#define INPUT_DIALOG_HEIGHT 242
++#define HEADER_Y 12
+ #endif
++#define ROW_Y (HEADER_Y + 24)
++#define SWAP_Y (ROW_Y + SR_INPUT_SLOTS * ROW_STEP + 8)
++#define STATUS_Y (SWAP_Y + 28)
++#define BUTTON_Y (STATUS_Y + 40)
++#define CLIENT_HEIGHT (BUTTON_Y + 42)
+ 
+ typedef struct InputDialogContext {
+     SrInputConfig config;
+     const char *title;
+     int allow_launch;
++    int pad_style;
++    int device;             /* the binding being pressed, or -1 */
++    int slot;
++    int add;
++    DWORD deadline;
++    WNDPROC button_proc;
++#ifdef SETTINGS_GAMEPAD
++    SrSdlPads pads;
++    int sdl;
++    int pad_ready;          /* every pad button was up since the capture began */
++#endif
+ } InputDialogContext;
+ 
+ #pragma pack(push, 2)
+@@ -50,13 +75,13 @@ typedef struct EmptyDialogTemplate {
+ } EmptyDialogTemplate;
+ #pragma pack(pop)
+ 
+-static const char *const s_action_labels[SR_INPUT_ACTIONS] = {
++static const char *const s_slot_labels[SR_INPUT_SLOTS] = {
+     "Select",
+     "Start",
+-    "D-pad Up",
+-    "D-pad Right",
+-    "D-pad Down",
+-    "D-pad Left",
++    "D-pad up",
++    "D-pad right",
++    "D-pad down",
++    "D-pad left",
+ #if SR_ENABLE_KZL_TWIN_STICK
+     "PSP L / Strafe",
+     "PSP R / Aim",
+@@ -72,347 +97,458 @@ static const char *const s_action_labels[SR_INPUT_ACTIONS] = {
+     "Cross",
+     "Square",
+ #endif
++    "Stick up",
++    "Stick right",
++    "Stick down",
++    "Stick left",
+ };
+ 
+-static void set_control_font(HWND control) {
+-    SendMessage(
+-        control,
+-        WM_SETFONT,
+-        (WPARAM)GetStockObject(DEFAULT_GUI_FONT),
+-        TRUE);
+-}
++static const char s_idle_help[] =
++    "Click a box, then press the key or button you want. "
++    "Right-click a box to add a second one or to clear it.";
+ 
+ static HWND add_control(
+-    HWND dialog,
+-    DWORD extended_style,
+-    const char *class_name,
+-    const char *text,
+-    DWORD style,
+-    int x,
+-    int y,
+-    int width,
+-    int height,
+-    int identifier) {
++    HWND dialog, const char *class_name, const char *text, DWORD style,
++    int x, int y, int width, int height, int identifier) {
+     HWND control = CreateWindowExA(
+-        extended_style,
+-        class_name,
+-        text,
+-        WS_CHILD | WS_VISIBLE | style,
+-        x,
+-        y,
+-        width,
+-        height,
+-        dialog,
+-        (HMENU)(INT_PTR)identifier,
+-        GetModuleHandleA(NULL),
+-        NULL);
+-    if (control) set_control_font(control);
++        0, class_name, text, WS_CHILD | WS_VISIBLE | style,
++        x, y, width, height, dialog, (HMENU)(INT_PTR)identifier,
++        GetModuleHandleA(NULL), NULL);
++    if (control)
++        SendMessage(
++            control, WM_SETFONT, (WPARAM)GetStockObject(DEFAULT_GUI_FONT), TRUE);
+     return control;
+ }
+ 
+-static void center_dialog(HWND dialog) {
+-    RECT bounds;
+-    int width;
+-    int height;
+-    GetWindowRect(dialog, &bounds);
+-    width = bounds.right - bounds.left;
+-    height = bounds.bottom - bounds.top;
+-    SetWindowPos(
+-        dialog,
+-        NULL,
+-        (GetSystemMetrics(SM_CXSCREEN) - width) / 2,
+-        (GetSystemMetrics(SM_CYSCREEN) - height) / 2,
+-        0,
+-        0,
+-        SWP_NOSIZE | SWP_NOZORDER);
++static int cell_id(int device, int slot) {
++    return IDC_CELL_BASE + slot * SR_INPUT_DEVICES + device;
+ }
+ 
+-static int append_text(
+-    char *text, size_t text_size, size_t *used,
+-    const char *format, ...) {
+-    va_list arguments;
+-    int written;
+-    if (*used >= text_size) return 0;
+-    va_start(arguments, format);
+-    written = vsnprintf(
+-        text + *used, text_size - *used, format, arguments);
+-    va_end(arguments);
+-    if (written < 0 || (size_t)written >= text_size - *used) return 0;
+-    *used += (size_t)written;
+-    return 1;
++static void show_cell(HWND dialog, InputDialogContext *context, int device, int slot) {
++    char text[160];
++    if (!sr_input_config_label(
++            &context->config, device, slot, context->pad_style, text, sizeof(text)))
++        return;
++    SetDlgItemTextA(dialog, cell_id(device, slot), text[0] ? text : "-");
+ }
+ 
+-#if SR_ENABLE_KZL_TWIN_STICK
+-static void set_binding_text(
+-    HWND dialog, const SrInputConfig *config, int action) {
+-    char binding[128];
+-    if (sr_input_config_format_gamepad_binding(
+-            config, action, binding, sizeof(binding))) {
++static void show_all(HWND dialog, InputDialogContext *context) {
++    for (int slot = 0; slot < SR_INPUT_SLOTS; slot++)
++        for (int device = 0; device < SR_INPUT_DEVICES; device++)
++            if (sr_input_config_binding(&context->config, device, slot))
++                show_cell(dialog, context, device, slot);
++    CheckDlgButton(
++        dialog, IDC_SWAP_CONFIRM,
++        context->config.swap_confirm ? BST_CHECKED : BST_UNCHECKED);
++}
++
++static void stop_capture(HWND dialog, InputDialogContext *context) {
++    int device = context->device;
++    if (device < 0) return;
++    context->device = -1;
++    KillTimer(dialog, CAPTURE_TIMER);
++    if (GetCapture()) ReleaseCapture();
++    show_cell(dialog, context, device, context->slot);
++    SetDlgItemTextA(dialog, IDC_STATUS, s_idle_help);
++}
++
++static void start_capture(
++    HWND dialog, InputDialogContext *context, int device, int slot, int add) {
++    static const char *const prompts[] = {
++        "Press a key", "Click, or turn the wheel", "Press a button"};
++    static const char *const help[] = {
++        "Press the key you want. Escape cancels.",
++        "Click the mouse button you want over the box, or turn the wheel. Escape cancels.",
++        "Press the button you want on the gamepad. Escape cancels."};
++    HWND cell = GetDlgItem(dialog, cell_id(device, slot));
++    stop_capture(dialog, context);
++#ifdef SETTINGS_GAMEPAD
++    if (device == SR_DEVICE_GAMEPAD && !context->pads.count) {
+         SetDlgItemTextA(
+-            dialog, IDC_GAMEPAD_BINDING_BASE + action, binding);
++            dialog, IDC_STATUS, "No gamepad found. Connect one and try again.");
++        return;
++    }
++    context->pad_ready = 0;
++#else
++    if (device == SR_DEVICE_GAMEPAD) {
++        SetDlgItemTextA(
++            dialog, IDC_STATUS, "This build reads gamepad buttons from input.ini only.");
++        return;
+     }
+-}
+ #endif
++    context->device = device;
++    context->slot = slot;
++    context->add = add;
++    context->deadline = GetTickCount() + CAPTURE_SECONDS * 1000u;
++    SetWindowTextA(cell, prompts[device]);
++    SetDlgItemTextA(dialog, IDC_STATUS, help[device]);
++    SetFocus(cell);
++    if (device == SR_DEVICE_MOUSE) SetCapture(cell);
++    SetTimer(dialog, CAPTURE_TIMER, CAPTURE_TIMER_MS, NULL);
++}
+ 
+-/* Examples in the names of the controller RecompLauncher reports. */
+-static const char *gamepad_examples(void) {
+-    const char *pad = getenv("RECOMPLAUNCHER_PAD");
+-    if (pad && _stricmp(pad, "xbox") == 0)
+-        return "Examples: rt, lb, x, a. Generic names such as right_trigger "
+-               "also work; all are documented in input.ini.";
+-    if (pad && _stricmp(pad, "playstation") == 0)
+-        return "Examples: r2, l1, square, cross. Generic names such as "
+-               "right_trigger also work; all are documented in input.ini.";
+-    return "Examples: right_trigger, left_shoulder, west, south. "
+-           "All valid names remain documented in input.ini.";
++/* Use the pressed key or button, asking first when it already does something else. */
++static void finish_capture(HWND dialog, InputDialogContext *context, int value) {
++    int device = context->device, slot = context->slot, add = context->add;
++    SrInputConfig changed = context->config;
++    int clash = sr_input_config_clash(&changed, device, slot, value, -1);
++    stop_capture(dialog, context);
++    if (clash >= 0) {
++        char message[256];
++        int answer;
++        snprintf(
++            message, sizeof(message),
++            "%s is already used for %s.\n\n"
++            "Yes: move it to %s.\nNo: use it for both.\nCancel: change nothing.",
++            sr_input_value_label(device, value, context->pad_style),
++            s_slot_labels[clash], s_slot_labels[slot]);
++        answer = MessageBoxA(
++            dialog, message, "Already in use", MB_YESNOCANCEL | MB_ICONWARNING);
++        if (answer != IDYES && answer != IDNO) return;
++        for (; answer == IDYES && clash >= 0;
++             clash = sr_input_config_clash(&changed, device, slot, value, clash))
++            sr_input_config_unbind(&changed, device, clash, value);
++    }
++    if (!sr_input_config_bind(&changed, device, slot, value, add)) {
++        SetDlgItemTextA(dialog, IDC_STATUS, "That box already has four. Clear it first.");
++        return;
++    }
++    context->config = changed;
++    show_all(dialog, context);
+ }
+ 
+-static INT_PTR CALLBACK input_dialog_proc(
+-    HWND dialog, UINT message, WPARAM wparam, LPARAM lparam) {
++static LRESULT CALLBACK cell_proc(HWND cell, UINT message, WPARAM wparam, LPARAM lparam) {
++    HWND dialog = GetParent(cell);
+     InputDialogContext *context =
+         (InputDialogContext *)GetWindowLongPtr(dialog, GWLP_USERDATA);
+-    if (message == WM_INITDIALOG) {
+-        context = (InputDialogContext *)lparam;
+-        SetWindowLongPtr(
+-            dialog, GWLP_USERDATA, (LONG_PTR)context);
+-        SetWindowTextA(
+-            dialog,
+-            context->title && context->title[0]
+-                ? context->title
+-                : "Controller Settings");
++    int mine = context->device >= 0 &&
++        GetDlgCtrlID(cell) == cell_id(context->device, context->slot);
++    int button = SR_MOUSE_NONE;
++    if (mine) {
++        switch (message) {
++        case WM_GETDLGCODE:
++            return DLGC_WANTALLKEYS;
++        case WM_KILLFOCUS:
++            stop_capture(dialog, context);
++            break;
++        case WM_KEYDOWN:
++        case WM_SYSKEYDOWN: {
++            int key = sr_input_key_from_scancode(
++                (int)((lparam >> 16) & 0xff) | (lparam & (1 << 24) ? 0x100 : 0));
++            if (wparam == VK_ESCAPE) stop_capture(dialog, context);
++            else if (context->device == SR_DEVICE_KEYBOARD && key)
++                finish_capture(dialog, context, key);
++            return 0;
++        }
++        case WM_KEYUP: case WM_SYSKEYUP: case WM_CHAR: case WM_SYSCHAR:
++            return 0;
++        case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: button = SR_MOUSE_LEFT; break;
++        case WM_RBUTTONDOWN: button = SR_MOUSE_RIGHT; break;
++        case WM_MBUTTONDOWN: button = SR_MOUSE_MIDDLE; break;
++        case WM_XBUTTONDOWN:
++            button = HIWORD(wparam) == XBUTTON2 ? SR_MOUSE_X2 : SR_MOUSE_X1;
++            break;
++        case WM_MOUSEWHEEL:
++            button = GET_WHEEL_DELTA_WPARAM(wparam) > 0
++                ? SR_MOUSE_SCROLL_UP : SR_MOUSE_SCROLL_DOWN;
++            break;
++        default:
++            break;
++        }
++        if (button) {
++            RECT bounds;
++            POINT point = {(short)LOWORD(lparam), (short)HIWORD(lparam)};
++            GetClientRect(cell, &bounds);
++            if (context->device == SR_DEVICE_MOUSE &&
++                (message == WM_MOUSEWHEEL || PtInRect(&bounds, point)))
++                finish_capture(dialog, context, button);
++            else
++                stop_capture(dialog, context);
++            return 0;
++        }
++    }
++    return CallWindowProcA(context->button_proc, cell, message, wparam, lparam);
++}
+ 
+-#if SR_ENABLE_KZL_TWIN_STICK
+-        add_control(
+-            dialog, 0, "BUTTON", "Enable experimental twin-stick controls",
+-            WS_TABSTOP | BS_AUTOCHECKBOX,
+-            16, 16, 245, 22, IDC_TWIN_STICK);
+-        add_control(
+-            dialog, 0, "BUTTON", "Reverse aim horizontally",
+-            WS_TABSTOP | BS_AUTOCHECKBOX,
+-            278, 16, 150, 22, IDC_AIM_INVERT_X);
+-        add_control(
+-            dialog, 0, "BUTTON", "Reverse aim vertically",
+-            WS_TABSTOP | BS_AUTOCHECKBOX,
+-            444, 16, 140, 22, IDC_AIM_INVERT_Y);
+-        CheckDlgButton(
+-            dialog,
+-            IDC_TWIN_STICK,
+-            context->config.twin_stick_enabled
+-                ? BST_CHECKED : BST_UNCHECKED);
+-        CheckDlgButton(
+-            dialog,
+-            IDC_AIM_INVERT_X,
+-            context->config.aim_invert_x
+-                ? BST_CHECKED : BST_UNCHECKED);
+-        CheckDlgButton(
+-            dialog,
+-            IDC_AIM_INVERT_Y,
+-            context->config.aim_invert_y
+-                ? BST_CHECKED : BST_UNCHECKED);
+-#endif
++#ifdef SETTINGS_GAMEPAD
++static void open_gamepads(InputDialogContext *context) {
++    /* No SDL window has the focus here, so pads must be read in the background. */
++    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
++    context->sdl = SDL_Init(SDL_INIT_GAMEPAD);
++    if (!context->sdl) {
++        fprintf(stderr, "input: gamepads unavailable: %s\n", SDL_GetError());
++        return;
++    }
++    sr_sdl_pads_open_all(&context->pads);
++    if (context->pads.count)
++        context->pad_style = sr_sdl_pad_style(sr_sdl_pads_active(&context->pads));
++}
+ 
+-        add_control(
+-            dialog, 0, "STATIC",
+-            "Gamepad bindings (comma-separated; use none to clear):",
+-            0, 16, GAMEPAD_HEADER_Y, 420, 20, 0);
+-        for (int action = 0; action < SR_INPUT_ACTIONS; action++) {
+-            int column = action / 6;
+-            int row = action % 6;
+-            int label_x = column ? 310 : 16;
+-            int edit_x = column ? 414 : 120;
+-            int y = GAMEPAD_ROW_Y + row * 34;
+-            char binding[128];
+-            if (!sr_input_config_format_gamepad_binding(
+-                    &context->config,
+-                    action,
+-                    binding,
+-                    sizeof(binding))) {
+-                strcpy(binding, "none");
++static void close_gamepads(InputDialogContext *context) {
++    if (!context->sdl) return;
++    sr_sdl_pads_close_all(&context->pads);
++    SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
++    SDL_ResetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS);
++}
++
++static void poll_gamepads(HWND dialog, InputDialogContext *context) {
++    SDL_Event event;
++    int pressed = 0;
++    if (!context->sdl) return;
++    while (SDL_PollEvent(&event))
++        if (event.type >= SDL_EVENT_GAMEPAD_AXIS_MOTION &&
++            event.type <= SDL_EVENT_GAMEPAD_REMOVED)
++            sr_sdl_device_event(&context->pads, NULL, &event);
++    for (int i = 0; i < context->pads.count && !pressed; i++)
++        for (int button = SR_PAD_SOUTH; button <= SR_PAD_RIGHT_STICK && !pressed; button++)
++            if (sr_input_sdl_pad_down(context->pads.open[i], button)) {
++                pressed = button;
++                context->pad_style = sr_sdl_pad_style(context->pads.open[i]);
+             }
+-            add_control(
+-                dialog, 0, "STATIC", s_action_labels[action], 0,
+-                label_x, y + 4, 98, 20, 0);
+-            add_control(
+-                dialog, WS_EX_CLIENTEDGE, "EDIT", binding,
+-                WS_TABSTOP | ES_AUTOHSCROLL,
+-                edit_x, y, 170, 24,
+-                IDC_GAMEPAD_BINDING_BASE + action);
+-        }
++    if (context->device != SR_DEVICE_GAMEPAD) return;
++    if (!pressed) context->pad_ready = 1;
++    else if (context->pad_ready) finish_capture(dialog, context, pressed);
++}
++#endif
++
++static void cell_menu(HWND dialog, InputDialogContext *context, int device, int slot) {
++    HMENU menu = CreatePopupMenu();
++    SrInputBinding *binding = sr_input_config_binding(&context->config, device, slot);
++    POINT point;
++    int choice;
++    if (!menu || !binding) return;
++    AppendMenuA(menu, MF_STRING, 1, "Change");
++    AppendMenuA(
++        menu, MF_STRING | (binding->count && binding->count < SR_INPUT_MAX_BINDINGS
++                               ? 0 : MF_GRAYED), 2, "Add another");
++    AppendMenuA(menu, MF_STRING | (binding->count ? 0 : MF_GRAYED), 3, "Clear");
++    GetCursorPos(&point);
++    choice = TrackPopupMenu(
++        menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, point.x, point.y, 0, dialog, NULL);
++    DestroyMenu(menu);
++    if (choice == 1 || choice == 2) {
++        start_capture(dialog, context, device, slot, choice == 2);
++    } else if (choice == 3) {
++        memset(binding, 0, sizeof(*binding));
++        show_cell(dialog, context, device, slot);
++    }
++}
++
++static int find_cell(HWND control, int *device, int *slot) {
++    int index = control ? GetDlgCtrlID(control) - IDC_CELL_BASE : -1;
++    if (index < 0 || index >= SR_INPUT_SLOTS * SR_INPUT_DEVICES) return 0;
++    *device = index % SR_INPUT_DEVICES;
++    *slot = index / SR_INPUT_DEVICES;
++    return 1;
++}
+ 
++static void create_dialog(HWND dialog, InputDialogContext *context) {
++    static const char *const headers[] = {"Keyboard", "Mouse", "Gamepad"};
++    RECT bounds = {0, 0, CLIENT_WIDTH, CLIENT_HEIGHT};
++    SetWindowTextA(
++        dialog, context->title && context->title[0] ? context->title : "Control Settings");
++    AdjustWindowRect(&bounds, (DWORD)GetWindowLongPtr(dialog, GWL_STYLE), FALSE);
++    SetWindowPos(
++        dialog, NULL,
++        (GetSystemMetrics(SM_CXSCREEN) - (bounds.right - bounds.left)) / 2,
++        (GetSystemMetrics(SM_CYSCREEN) - (bounds.bottom - bounds.top)) / 2,
++        bounds.right - bounds.left, bounds.bottom - bounds.top, SWP_NOZORDER);
++#if SR_ENABLE_KZL_TWIN_STICK
++    add_control(
++        dialog, "BUTTON", "Enable experimental twin-stick controls",
++        WS_TABSTOP | BS_AUTOCHECKBOX, 16, 12, 245, 22, IDC_TWIN_STICK);
++    add_control(
++        dialog, "BUTTON", "Reverse aim horizontally",
++        WS_TABSTOP | BS_AUTOCHECKBOX, 278, 12, 160, 22, IDC_AIM_INVERT_X);
++    add_control(
++        dialog, "BUTTON", "Reverse aim vertically",
++        WS_TABSTOP | BS_AUTOCHECKBOX, 444, 12, 160, 22, IDC_AIM_INVERT_Y);
++    CheckDlgButton(dialog, IDC_TWIN_STICK, context->config.twin_stick_enabled != 0);
++    CheckDlgButton(dialog, IDC_AIM_INVERT_X, context->config.aim_invert_x != 0);
++    CheckDlgButton(dialog, IDC_AIM_INVERT_Y, context->config.aim_invert_y != 0);
++#endif
++    for (int device = 0; device < SR_INPUT_DEVICES; device++)
+         add_control(
+-            dialog, 0, "STATIC", gamepad_examples(),
+-            0, 16, GAMEPAD_EXAMPLES_Y, 568, 34, 0);
++            dialog, "STATIC", headers[device], SS_CENTER,
++            CELL_X + device * CELL_STEP, HEADER_Y, CELL_WIDTH, 18, 0);
++    for (int slot = 0; slot < SR_INPUT_SLOTS; slot++) {
++        int y = ROW_Y + slot * ROW_STEP;
+         add_control(
+-            dialog, 0, "BUTTON", "Save",
+-            WS_TABSTOP | BS_DEFPUSHBUTTON,
+-            414, INPUT_DIALOG_BUTTON_Y, 80, 27, IDOK);
+-        if (context->allow_launch) {
+-            add_control(
+-                dialog, 0, "BUTTON", "Play Game",
+-                WS_TABSTOP | BS_PUSHBUTTON,
+-                504, INPUT_DIALOG_BUTTON_Y, 80, 27,
+-                IDC_LAUNCH_GAME);
+-        } else {
+-            add_control(
+-                dialog, 0, "BUTTON", "Close",
+-                WS_TABSTOP | BS_PUSHBUTTON,
+-                504, INPUT_DIALOG_BUTTON_Y, 80, 27, IDCANCEL);
++            dialog, "STATIC", s_slot_labels[slot], 0, LABEL_X, y + 5, LABEL_WIDTH, 18, 0);
++        for (int device = 0; device < SR_INPUT_DEVICES; device++) {
++            HWND cell;
++            if (!sr_input_config_binding(&context->config, device, slot)) continue;
++            cell = add_control(
++                dialog, "BUTTON", "", WS_TABSTOP | BS_PUSHBUTTON,
++                CELL_X + device * CELL_STEP, y, CELL_WIDTH, 24, cell_id(device, slot));
++            context->button_proc =
++                (WNDPROC)SetWindowLongPtr(cell, GWLP_WNDPROC, (LONG_PTR)cell_proc);
+         }
+-        center_dialog(dialog);
+-        return TRUE;
+     }
+-    if (message == WM_COMMAND && context) {
+-        int command = LOWORD(wparam);
++    add_control(
++        dialog, "STATIC", "The gamepad's left stick always works.", 0,
++        CELL_X + CELL_STEP, ROW_Y + SR_INPUT_ACTIONS * ROW_STEP + 5,
++        CELL_STEP * 2, 18, 0);
++    add_control(
++        dialog, "BUTTON",
++        "Swap Circle and Cross on the keyboard and gamepad "
++        "(Cross confirms, Circle goes back)",
++        WS_TABSTOP | BS_AUTOCHECKBOX, 16, SWAP_Y, CLIENT_WIDTH - 32, 22, IDC_SWAP_CONFIRM);
++    add_control(
++        dialog, "STATIC", s_idle_help, 0, 16, STATUS_Y, CLIENT_WIDTH - 32, 34, IDC_STATUS);
++    add_control(
++        dialog, "BUTTON", "Reset to defaults", WS_TABSTOP | BS_PUSHBUTTON,
++        16, BUTTON_Y, 130, 27, IDC_RESET);
++    add_control(
++        dialog, "BUTTON", "Save", WS_TABSTOP | BS_DEFPUSHBUTTON,
++        CLIENT_WIDTH - 198, BUTTON_Y, 86, 27, IDOK);
++    add_control(
++        dialog, "BUTTON", context->allow_launch ? "Play Game" : "Close",
++        WS_TABSTOP | BS_PUSHBUTTON, CLIENT_WIDTH - 102, BUTTON_Y, 86, 27,
++        context->allow_launch ? IDC_LAUNCH_GAME : IDCANCEL);
++    show_all(dialog, context);
++}
++
++static int save_settings(HWND dialog, InputDialogContext *context) {
++    char error[512];
++    context->config.swap_confirm =
++        IsDlgButtonChecked(dialog, IDC_SWAP_CONFIRM) == BST_CHECKED;
+ #if SR_ENABLE_KZL_TWIN_STICK
+-        if (command == IDC_TWIN_STICK &&
+-            HIWORD(wparam) == BN_CLICKED &&
+-            IsDlgButtonChecked(dialog, IDC_TWIN_STICK) ==
+-                BST_CHECKED) {
+-            sr_input_config_apply_twin_stick_defaults(
+-                &context->config);
+-            CheckDlgButton(
+-                dialog,
+-                IDC_AIM_INVERT_X,
+-                context->config.aim_invert_x
+-                    ? BST_CHECKED : BST_UNCHECKED);
+-            CheckDlgButton(
+-                dialog,
+-                IDC_AIM_INVERT_Y,
+-                context->config.aim_invert_y
+-                    ? BST_CHECKED : BST_UNCHECKED);
+-            set_binding_text(
+-                dialog, &context->config, SR_INPUT_L);
+-            set_binding_text(
+-                dialog, &context->config, SR_INPUT_R);
+-            set_binding_text(
+-                dialog, &context->config, SR_INPUT_SQUARE);
++    context->config.twin_stick_enabled =
++        IsDlgButtonChecked(dialog, IDC_TWIN_STICK) == BST_CHECKED;
++    context->config.aim_invert_x =
++        IsDlgButtonChecked(dialog, IDC_AIM_INVERT_X) == BST_CHECKED;
++    context->config.aim_invert_y =
++        IsDlgButtonChecked(dialog, IDC_AIM_INVERT_Y) == BST_CHECKED;
++#endif
++    if (sr_input_config_save(&context->config, error, sizeof(error))) {
++        SetDlgItemTextA(dialog, IDC_STATUS, "Saved.");
++        return 1;
++    }
++    MessageBoxA(dialog, error, "Cannot Save Control Settings", MB_OK | MB_ICONERROR);
++    return 0;
++}
++
++static INT_PTR CALLBACK input_dialog_proc(
++    HWND dialog, UINT message, WPARAM wparam, LPARAM lparam) {
++    InputDialogContext *context =
++        (InputDialogContext *)GetWindowLongPtr(dialog, GWLP_USERDATA);
++    int device, slot;
++    if (message == WM_INITDIALOG) {
++        context = (InputDialogContext *)lparam;
++        SetWindowLongPtr(dialog, GWLP_USERDATA, (LONG_PTR)context);
++        create_dialog(dialog, context);
++        return TRUE;
++    }
++    if (!context) return FALSE;
++    switch (message) {
++    case WM_TIMER:
++        if (wparam != CAPTURE_TIMER) break;
++#ifdef SETTINGS_GAMEPAD
++        poll_gamepads(dialog, context);
++#endif
++        if (context->device >= 0 && (int)(GetTickCount() - context->deadline) >= 0)
++            stop_capture(dialog, context);
++        return TRUE;
++    case WM_CONTEXTMENU:
++        if (find_cell((HWND)wparam, &device, &slot)) {
++            cell_menu(dialog, context, device, slot);
+             return TRUE;
+         }
++        break;
++    case WM_CLOSE:
++        EndDialog(dialog, IDCANCEL);
++        return TRUE;
++    case WM_COMMAND:
++        if (HIWORD(wparam) == BN_CLICKED && find_cell((HWND)lparam, &device, &slot)) {
++#ifdef SETTINGS_GAMEPAD
++            poll_gamepads(dialog, context);
+ #endif
+-        if (command == IDOK ||
+-            (command == IDC_LAUNCH_GAME && context->allow_launch)) {
+-            SrInputConfig parsed = context->config;
+-            char settings[4096];
+-            char value[128];
+-            char error[512];
+-            size_t used = 0;
+-            settings[0] = 0;
+-            for (int action = 0; action < SR_INPUT_ACTIONS; action++) {
+-                HWND edit = GetDlgItem(
+-                    dialog, IDC_GAMEPAD_BINDING_BASE + action);
+-                if (!edit ||
+-                    !GetWindowTextA(edit, value, sizeof(value)) ||
+-                    !append_text(
+-                        settings,
+-                        sizeof(settings),
+-                        &used,
+-                        "gamepad.%s = %s\n",
+-                        sr_input_action_name(action),
+-                        value)) {
+-                    MessageBoxA(
+-                        dialog,
+-                        "Every gamepad action needs a valid binding.",
+-                        "Controller Settings",
+-                        MB_OK | MB_ICONERROR);
+-                    return TRUE;
+-                }
+-            }
++            start_capture(dialog, context, device, slot, 0);
++            return TRUE;
++        }
++        switch (LOWORD(wparam)) {
+ #if SR_ENABLE_KZL_TWIN_STICK
+-            if (!append_text(
+-                    settings,
+-                    sizeof(settings),
+-                    &used,
+-                    "twin_stick.enabled = %s\n"
+-                    "aim.invert_x = %s\n"
+-                    "aim.invert_y = %s\n",
+-                    IsDlgButtonChecked(dialog, IDC_TWIN_STICK) ==
+-                            BST_CHECKED
+-                        ? "true" : "false",
+-                    IsDlgButtonChecked(dialog, IDC_AIM_INVERT_X) ==
+-                            BST_CHECKED
+-                        ? "true" : "false",
+-                    IsDlgButtonChecked(dialog, IDC_AIM_INVERT_Y) ==
+-                            BST_CHECKED
+-                        ? "true" : "false")) {
+-                MessageBoxA(
+-                    dialog,
+-                    "Controller settings are too large.",
+-                    "Controller Settings",
+-                    MB_OK | MB_ICONERROR);
+-                return TRUE;
++        case IDC_TWIN_STICK:
++            if (IsDlgButtonChecked(dialog, IDC_TWIN_STICK) == BST_CHECKED) {
++                sr_input_config_apply_twin_stick_defaults(&context->config);
++                CheckDlgButton(dialog, IDC_AIM_INVERT_X, context->config.aim_invert_x != 0);
++                CheckDlgButton(dialog, IDC_AIM_INVERT_Y, context->config.aim_invert_y != 0);
++                show_all(dialog, context);
+             }
++            return TRUE;
+ #endif
+-            if (!sr_input_config_parse(
+-                    &parsed, settings, error, sizeof(error))) {
+-                MessageBoxA(
+-                    dialog,
+-                    error,
+-                    "Invalid Controller Settings",
+-                    MB_OK | MB_ICONERROR);
+-                return TRUE;
+-            }
+-            if (!sr_input_config_save(
+-                    &parsed, error, sizeof(error))) {
+-                MessageBoxA(
+-                    dialog,
+-                    error,
+-                    "Cannot Save Controller Settings",
+-                    MB_OK | MB_ICONERROR);
+-                return TRUE;
+-            }
+-            context->config = parsed;
+-            if (command == IDC_LAUNCH_GAME)
+-                EndDialog(dialog, IDC_LAUNCH_GAME);
++        case IDC_SWAP_CONFIRM:
++            context->config.swap_confirm =
++                IsDlgButtonChecked(dialog, IDC_SWAP_CONFIRM) == BST_CHECKED;
+             return TRUE;
+-        }
+-        if (command == IDCANCEL) {
++        case IDC_RESET:
++            stop_capture(dialog, context);
++            for (device = 0; device < SR_INPUT_DEVICES; device++)
++                sr_input_config_reset_device(&context->config, device);
++            context->config.swap_confirm = 0;
++            show_all(dialog, context);
++            SetDlgItemTextA(
++                dialog, IDC_STATUS, "Defaults restored. Select Save to keep them.");
++            return TRUE;
++        case IDOK:
++            save_settings(dialog, context);
++            return TRUE;
++        case IDC_LAUNCH_GAME:
++            if (save_settings(dialog, context)) EndDialog(dialog, IDC_LAUNCH_GAME);
++            return TRUE;
++        case IDCANCEL:
+             EndDialog(dialog, IDCANCEL);
+             return TRUE;
++        default:
++            break;
+         }
+-    }
+-    if (message == WM_CLOSE) {
+-        EndDialog(dialog, IDCANCEL);
+-        return TRUE;
++        break;
++    default:
++        break;
+     }
+     return FALSE;
+ }
+ 
+ int sr_input_settings_show(const char *title, int allow_launch) {
+     const SrInputConfig *current = sr_input_config_get();
++    const char *pad = getenv("RECOMPLAUNCHER_PAD");
+     InputDialogContext context;
+     EmptyDialogTemplate dialog_template;
+     INT_PTR result;
+ 
+     if (!current) {
+-        fprintf(
+-            stderr,
+-            "input: settings dialog requires initialized config\n");
++        fprintf(stderr, "input: settings dialog requires initialized config\n");
+         return -1;
+     }
++    memset(&context, 0, sizeof(context));
+     context.config = *current;
+     context.title = title;
+     context.allow_launch = allow_launch;
++    context.device = -1;
++    if (pad && _stricmp(pad, "xbox") == 0) context.pad_style = SR_PAD_STYLE_XBOX;
++    if (pad && _stricmp(pad, "playstation") == 0)
++        context.pad_style = SR_PAD_STYLE_PLAYSTATION;
++#ifdef SETTINGS_GAMEPAD
++    open_gamepads(&context);
++#endif
+     memset(&dialog_template, 0, sizeof(dialog_template));
+     dialog_template.dialog.style =
+-        WS_POPUP | WS_CAPTION | WS_SYSMENU |
+-        DS_MODALFRAME | DS_CENTER;
+-    dialog_template.dialog.cx = 404;
+-    dialog_template.dialog.cy = INPUT_DIALOG_HEIGHT;
++        WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME;
++    dialog_template.dialog.cx = 350;
++    dialog_template.dialog.cy = 250;
+     result = DialogBoxIndirectParamW(
+-        GetModuleHandleW(NULL),
+-        &dialog_template.dialog,
+-        NULL,
+-        input_dialog_proc,
+-        (LPARAM)&context);
++        GetModuleHandleW(NULL), &dialog_template.dialog, NULL,
++        input_dialog_proc, (LPARAM)&context);
++#ifdef SETTINGS_GAMEPAD
++    close_gamepads(&context);
++#endif
+     if (result == -1) {
+         fprintf(
+-            stderr,
+-            "input: cannot open settings dialog (error %lu)\n",
++            stderr, "input: cannot open settings dialog (error %lu)\n",
+             (unsigned long)GetLastError());
+         return -1;
+     }
+     if (result == IDC_LAUNCH_GAME) return SR_INPUT_SETTINGS_LAUNCH;
+-    return result == IDOK
+-        ? SR_INPUT_SETTINGS_SAVED
+-        : SR_INPUT_SETTINGS_CLOSED;
++    return result == IDOK ? SR_INPUT_SETTINGS_SAVED : SR_INPUT_SETTINGS_CLOSED;
+ }

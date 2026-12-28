@@ -1,0 +1,112 @@
+diff --git a/src/rt/gpu_d3d12/present_layout.cpp b/src/rt/gpu_d3d12/present_layout.cpp
+index 1f29c19..b9cb33d 100644
+--- a/src/rt/gpu_d3d12/present_layout.cpp
++++ b/src/rt/gpu_d3d12/present_layout.cpp
+@@ -1,4 +1,5 @@
+ #include "present.h"
++#include "../picture_fit.h"
+ 
+ #include <math.h>
+ #include <stdint.h>
+@@ -14,7 +15,10 @@ void ged3d12_present_viewport(
+ 
+     float width;
+     float height;
+-    if ((uint64_t)output_width * 272u <=
++    if (sr_picture_fills((float)output_width, (float)output_height)) {
++        width = (float)output_width;
++        height = (float)output_height;
++    } else if ((uint64_t)output_width * 272u <=
+         (uint64_t)output_height * 480u) {
+         width = (float)output_width;
+         height = width * (PSP_DISPLAY_HEIGHT / PSP_DISPLAY_WIDTH);
+diff --git a/src/rt/gpu_sdl3vk/sdl3vk.c b/src/rt/gpu_sdl3vk/sdl3vk.c
+index 2c6e5bb..c173681 100644
+--- a/src/rt/gpu_sdl3vk/sdl3vk.c
++++ b/src/rt/gpu_sdl3vk/sdl3vk.c
+@@ -13,6 +13,7 @@
+  * GPLv2+: it consumes ge.c, whose GE semantics are derived from PPSSPP. */
+ 
+ #include "sdl3vk.h"
++#include "../picture_fit.h"
+ #include "../input_sdl.h"
+ #include "../window_mode.h"
+ 
+@@ -527,6 +528,7 @@ static int present_common(VkImage src, int srcw, int srch, int do_upload) {
+         int dw = (int)s_swap_ext.width, dh = (int)s_swap_ext.height;
+         int vw = dw, vh = dw * PSP_H / PSP_W;
+         if (vh > dh) { vh = dh; vw = dh * PSP_W / PSP_H; }
++        if (sr_picture_fills((float)dw, (float)dh)) { vw = dw; vh = dh; }
+ #ifdef SR_WIDE_PICTURE
+         mga2_wide_window(dw, dh);
+         if (mga2_wide_shown_factor() < 1.0f) { vh = dh; vw = mga2_wide_width(dw, dh); }
+diff --git a/src/rt/mouse_input.h b/src/rt/mouse_input.h
+index b47e256..07d4805 100644
+--- a/src/rt/mouse_input.h
++++ b/src/rt/mouse_input.h
+@@ -2,6 +2,7 @@
+ #define PSP_RECOMP_MOUSE_INPUT_H
+ 
+ #include "input_config.h"
++#include "picture_fit.h"
+ 
+ #include <string.h>
+ 
+@@ -78,7 +79,7 @@ static inline void sr_mouse_pointer(
+     if (width <= 0 || height <= 0) return;
+     float scale_x = width / 480.0f;
+     float scale_y = height / 272.0f;
+-    if (!stretched) {
++    if (!stretched && !sr_picture_fills(width, height)) {
+         if (scale_x > scale_y) scale_x = scale_y;
+         else scale_y = scale_x;
+     }
+diff --git a/src/rt/picture_fit.h b/src/rt/picture_fit.h
+new file mode 100644
+index 0000000..558b15a
+--- /dev/null
++++ b/src/rt/picture_fit.h
+@@ -0,0 +1,12 @@
++#ifndef PSP_RECOMP_PICTURE_FIT_H
++#define PSP_RECOMP_PICTURE_FIT_H
++
++/* The PSP's picture is a hair narrower than 16:9. On a screen that close to its shape it is
++ * stretched by that hair to fill it, rather than leaving a thin black line at each side and edges
++ * that fall between two dots. */
++static inline int sr_picture_fills(float width, float height) {
++    float off = width * 272.0f - height * 480.0f;
++    return (off < 0 ? -off : off) <= height * 4.8f;
++}
++
++#endif
+diff --git a/tools/tests/d3d12_vertex_test.cpp b/tools/tests/d3d12_vertex_test.cpp
+--- a/tools/tests/d3d12_vertex_test.cpp
++++ b/tools/tests/d3d12_vertex_test.cpp
+@@ -160,15 +160,24 @@
+     check_u32("portrait scissor top", (uint32_t)layout.scissor.top, 330);
+     check_u32("portrait scissor bottom", (uint32_t)layout.scissor.bottom, 670);
+ 
++    /* 16:9 is close enough to the PSP's shape to be filled. */
+     ged3d12_present_viewport(1920, 1080, &layout);
++    check_float("16:9 x", layout.viewport.TopLeftX, 0.0f);
++    check_float("16:9 y", layout.viewport.TopLeftY, 0.0f);
++    check_float("16:9 width", layout.viewport.Width, 1920.0f);
++    check_float("16:9 height", layout.viewport.Height, 1080.0f);
++    check_u32("16:9 scissor left", (uint32_t)layout.scissor.left, 0);
++    check_u32("16:9 scissor right", (uint32_t)layout.scissor.right, 1920);
++
++    ged3d12_present_viewport(2000, 1080, &layout);
+     float pillarbox_width = 1080.0f * (480.0f / 272.0f);
+-    float pillarbox_x = (1920.0f - pillarbox_width) * 0.5f;
++    float pillarbox_x = (2000.0f - pillarbox_width) * 0.5f;
+     check_float("pillarbox x", layout.viewport.TopLeftX, pillarbox_x);
+     check_float("pillarbox y", layout.viewport.TopLeftY, 0.0f);
+     check_float("pillarbox width", layout.viewport.Width, pillarbox_width);
+     check_float("pillarbox height", layout.viewport.Height, 1080.0f);
+-    check_u32("pillarbox scissor left", (uint32_t)layout.scissor.left, 7);
+-    check_u32("pillarbox scissor right", (uint32_t)layout.scissor.right, 1913);
++    check_u32("pillarbox scissor left", (uint32_t)layout.scissor.left, 47);
++    check_u32("pillarbox scissor right", (uint32_t)layout.scissor.right, 1953);
+ 
+     GeD3D12CaptureLayout capture;
+     ged3d12_present_capture_layout(3, false, &capture);

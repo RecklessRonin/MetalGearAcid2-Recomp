@@ -1,0 +1,62 @@
+diff --git a/src/rt/gpu_d3d12/device.cpp b/src/rt/gpu_d3d12/device.cpp
+index 6461281..b6fb559 100644
+--- a/src/rt/gpu_d3d12/device.cpp
++++ b/src/rt/gpu_d3d12/device.cpp
+@@ -1707,7 +1707,7 @@ static int device_present(uint32_t fbaddr, int format, uint32_t stride) {
+             vertices.vertices, vertices.vertex_count);
+     }
+     LONGLONG stage_vertices_done = stage_counter();
+-    if (!ged3d12_framebuffer_prepare_pending()) return -2;
++    if (!ged3d12_framebuffer_prepare_pending(vertices.batch_count != 0)) return -2;
+     LONGLONG stage_framebuffer_done = stage_counter();
+     if (!ged3d12_texture_prepare_pending()) return -2;
+     LONGLONG stage_textures_done = stage_counter();
+diff --git a/src/rt/gpu_d3d12/framebuffer.cpp b/src/rt/gpu_d3d12/framebuffer.cpp
+index ab64ce1..03305f2 100644
+--- a/src/rt/gpu_d3d12/framebuffer.cpp
++++ b/src/rt/gpu_d3d12/framebuffer.cpp
+@@ -1199,7 +1199,15 @@ bool ged3d12_framebuffer_capture(GeD3D12FramebufferBinding *out) {
+     return true;
+ }
+ 
+-bool ged3d12_framebuffer_prepare_pending(void) {
++/* A film's picture that nothing is drawn over goes to the window by a shorter way. */
++static bool holds_film(const ColorTarget *target) {
++    const uint32_t row_bytes = target->key.stride * target_bytes_per_pixel(target);
++    return target->key.stride >= MGA2_FILM_WIDTH &&
++        sr_inrange(target->key.address + row_bytes * MGA2_FILM_HEIGHT - 1u) &&
++        mga2_film_shown(SR_HOST(target->key.address), row_bytes);
++}
++
++bool ged3d12_framebuffer_prepare_pending(bool draws) {
+     if (!s_initialized) return false;
+     if (s_log && s_capture_generation > 1u &&
+         (s_capture_generation - 1u) % 120u == 0) {
+@@ -1224,11 +1232,11 @@ bool ged3d12_framebuffer_prepare_pending(void) {
+             }
+         }
+         if (target->occupied && target->pending_upload &&
+-            !upload_color(target)) {
++            (draws || !holds_film(target)) && !upload_color(target)) {
+             return false;
+         }
+     }
+-    for (uint32_t i = 0; i < MAX_DEPTHS; i++) {
++    for (uint32_t i = 0; draws && i < MAX_DEPTHS; i++) {
+         DepthTarget *depth = &s_depths[i];
+         if (depth->occupied && depth->pending_upload &&
+             !upload_depth(depth)) {
+diff --git a/src/rt/gpu_d3d12/framebuffer.h b/src/rt/gpu_d3d12/framebuffer.h
+index 17bf432..6536606 100644
+--- a/src/rt/gpu_d3d12/framebuffer.h
++++ b/src/rt/gpu_d3d12/framebuffer.h
+@@ -95,7 +95,8 @@ uint32_t ged3d12_framebuffer_scale(void);
+ bool ged3d12_framebuffer_cache_init(void);
+ void ged3d12_framebuffer_cache_shutdown(void);
+ bool ged3d12_framebuffer_capture(GeD3D12FramebufferBinding *out);
+-bool ged3d12_framebuffer_prepare_pending(void);
++/* Before a picture's draws, if it has any: what the processor wrote goes to the graphics card. */
++bool ged3d12_framebuffer_prepare_pending(bool draws);
+ bool ged3d12_framebuffer_bind(const GeD3D12FramebufferBinding *binding);
+ bool ged3d12_framebuffer_bind_destination(
+     const GeD3D12FramebufferBinding *binding);

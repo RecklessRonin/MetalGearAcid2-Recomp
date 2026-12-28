@@ -1,0 +1,101 @@
+diff --git a/src/rt/gpu_d3d12/device.cpp b/src/rt/gpu_d3d12/device.cpp
+index b6fb559..f831175 100644
+--- a/src/rt/gpu_d3d12/device.cpp
++++ b/src/rt/gpu_d3d12/device.cpp
+@@ -322,12 +322,35 @@ static void release_upload_overflow(FrameContext *frame) {
+     frame->upload_overflow_count = 0;
+ }
+ 
++/* A film is next to nothing for a graphics card, which slows down to save power and then needs
++ * half a second to draw the game at speed again. A little copying after each picture keeps it
++ * awake. It is not waited for, and left out while the last one is not over, at small sizes
++ * and on a card without memory of its own, often in a laptop. */
++static struct {
++    ID3D12Resource *from, *to;
++    ID3D12CommandAllocator *allocator;
++    ID3D12GraphicsCommandList *list;
++    ID3D12Fence *fence;
++    UINT64 sent;
++    bool failed;
++} s_awake;
++
++static void release_awake(void) {
++    RELEASE_COM(s_awake.list);
++    RELEASE_COM(s_awake.allocator);
++    RELEASE_COM(s_awake.from);
++    RELEASE_COM(s_awake.to);
++    RELEASE_COM(s_awake.fence);
++    s_awake = {};
++}
++
+ static void release_device(void) {
+     if (s_swapchain) s_swapchain->SetFullscreenState(FALSE, nullptr);
+     wait_queue_idle(s_graphics_queue, s_graphics_fence, &s_next_graphics_fence,
+                     s_graphics_event, "wait for graphics queue");
+     wait_queue_idle(s_copy_queue, s_copy_fence, &s_next_copy_fence,
+                     s_copy_event, "wait for copy queue");
++    release_awake();
+     ged3d12_pipeline_cache_shutdown();
+     ged3d12_texture_cache_shutdown();
+     ged3d12_framebuffer_cache_shutdown();
+@@ -1671,6 +1694,52 @@ static void convert_framebuffer(
+     if (smooth) mga2_film_enlarge(s_film_picture, scale, destination, row_pitch);
+ }
+ 
++static bool create_awake(void) {
++    const UINT64 size = 32u * 1024u * 1024u;
++    D3D12_FEATURE_DATA_ARCHITECTURE memory = {};
++    if (FAILED(s_device->CheckFeatureSupport(D3D12_FEATURE_ARCHITECTURE, &memory,
++                                             sizeof(memory))) || memory.UMA)
++        return false;
++    D3D12_HEAP_PROPERTIES heap = {};
++    heap.Type = D3D12_HEAP_TYPE_DEFAULT;
++    D3D12_RESOURCE_DESC buffer = {};
++    buffer.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
++    buffer.Width = size;
++    buffer.Height = 1;
++    buffer.DepthOrArraySize = 1;
++    buffer.MipLevels = 1;
++    buffer.SampleDesc.Count = 1;
++    buffer.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
++    ID3D12Resource **both[] = {&s_awake.from, &s_awake.to};
++    for (ID3D12Resource **one : both)
++        if (FAILED(s_device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &buffer,
++                                                     D3D12_RESOURCE_STATE_COMMON, nullptr,
++                                                     IID_PPV_ARGS(one))))
++            return false;
++    if (FAILED(s_device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&s_awake.fence))) ||
++        FAILED(s_device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,
++                                                IID_PPV_ARGS(&s_awake.allocator))) ||
++        FAILED(s_device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, s_awake.allocator,
++                                           nullptr, IID_PPV_ARGS(&s_awake.list))))
++        return false;
++    for (int i = 0; i < 32; i++)
++        s_awake.list->CopyBufferRegion(s_awake.to, 0, s_awake.from, 0, size);
++    return SUCCEEDED(s_awake.list->Close());
++}
++
++static void stay_awake(void) {
++    if (s_awake.failed || ged3d12_framebuffer_scale() < 4u) return;
++    if (!s_awake.list && !create_awake()) {
++        release_awake();
++        s_awake.failed = true;
++        return;
++    }
++    if (s_awake.fence->GetCompletedValue() < s_awake.sent) return;
++    ID3D12CommandList *lists[] = {s_awake.list};
++    s_graphics_queue->ExecuteCommandLists(1, lists);
++    s_graphics_queue->Signal(s_awake.fence, ++s_awake.sent);
++}
++
+ static int device_present(uint32_t fbaddr, int format, uint32_t stride) {
+     LONGLONG stage_start = stage_counter();
+     int quit = 0;
+@@ -1841,6 +1910,7 @@ static int device_present(uint32_t fbaddr, int format, uint32_t stride) {
+     if (!check_hr(signal_hr, "signal frame fence")) return -2;
+     s_frames[frame_index].timestamp_valid = true;
+     s_frames[frame_index].timestamp_flip = s_vertex_frames;
++    if (film && SUCCEEDED(present_hr)) stay_awake();
+     if (FAILED(present_hr)) {
+         check_hr(present_hr, "present swapchain");
+         HRESULT removed = s_device->GetDeviceRemovedReason();

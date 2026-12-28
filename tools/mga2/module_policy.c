@@ -5,13 +5,10 @@
 extern const SrDispatchTable mga2_kjfs_dispatch_table;
 extern const SrDispatchTable mga2_zlib_dispatch_table;
 extern const SrDispatchTable mga2_sound_dispatch_table;
-extern const SrDispatchTable mga2_stage_init_dispatch_table;
-extern const SrDispatchTable mga2_stage_resource_dispatch_table;
-extern const SrDispatchTable mga2_stage_title_dispatch_table;
-extern const SrDispatchTable mga2_stage_tu0000_dispatch_table;
-extern const SrDispatchTable mga2_stage_intermission_dispatch_table;
-extern const SrDispatchTable mga2_stage_st0000_dispatch_table;
-extern const SrDispatchTable mga2_stage_a0001_dispatch_table;
+
+#define STAGE(path, sha1, name) extern const SrDispatchTable mga2_stage_##name##_dispatch_table;
+#include "stage_modules.inc"
+#undef STAGE
 
 static const SrModulePolicyEntry s_mga2_modules[] = {
     {
@@ -38,70 +35,11 @@ static const SrModulePolicyEntry s_mga2_modules[] = {
         0x099dc000,
         &mga2_sound_dispatch_table,
     },
-    {
-        "disc0:/sce_lbn0x6ad80_size0x8b21",
-        "mgp_stage",
-        "96cad7d3f6a44a074c58b879970f8f8031a4b7c8",
-        SR_MODULE_GUEST,
-        0x09a0b500,
-        &mga2_stage_init_dispatch_table,
-    },
-    {
-        "disc0:/sce_lbn0x67b10_size0xe67",
-        "mgp_stage",
-        "9ea9d8cc73f622fe7f54029d7326c65341ff05e1",
-        SR_MODULE_GUEST,
-        0x09a0b500,
-        &mga2_stage_resource_dispatch_table,
-    },
-    {
-        "disc0:/sce_lbn0x649f0_size0xe67",
-        "mgp_stage",
-        "9ea9d8cc73f622fe7f54029d7326c65341ff05e1",
-        SR_MODULE_GUEST,
-        0x09a0b500,
-        &mga2_stage_resource_dispatch_table,
-    },
-    {
-        "disc0:/sce_lbn0x639f0_size0x17e13",
-        "mgp_stage",
-        "a21def8fe88964caf4ddafeb10000301796fcc5e",
-        SR_MODULE_GUEST,
-        0x09a0b500,
-        &mga2_stage_title_dispatch_table,
-    },
-    {
-        "disc0:/sce_lbn0x66200_size0x1bf0f",
-        "mgp_stage",
-        "c57ce9a4af60ba86808d48a3cabf3a3b7b397e9e",
-        SR_MODULE_GUEST,
-        0x09a0b500,
-        &mga2_stage_tu0000_dispatch_table,
-    },
-    {
-        "disc0:/sce_lbn0x62240_size0x22a51",
-        "mgp_stage",
-        "cc53bb130dd68d55ecbd6e179e8ab5120037ba41",
-        SR_MODULE_GUEST,
-        0x09a0b500,
-        &mga2_stage_intermission_dispatch_table,
-    },
-    {
-        "disc0:/sce_lbn0x62d90_size0x5331",
-        "mgp_stage",
-        "436c19f97a9dc3858fd9c2d30010ae466e5092ba",
-        SR_MODULE_GUEST,
-        0x09a0b500,
-        &mga2_stage_st0000_dispatch_table,
-    },
-    {
-        "disc0:/sce_lbn0x680f0_size0x154b8",
-        "mgp_stage",
-        "231bd5573c63874ea2bb23dd3f9f9955238b5c4f",
-        SR_MODULE_GUEST,
-        0x09a0b500,
-        &mga2_stage_a0001_dispatch_table,
-    },
+#define STAGE(path, sha1, name) \
+    {"disc0:/sce_" path, "mgp_stage", sha1, SR_MODULE_GUEST, 0x09a0b500, \
+     &mga2_stage_##name##_dispatch_table},
+#include "stage_modules.inc"
+#undef STAGE
     {
         "disc0:/PSP_GAME/USRDIR/modules/videocodec.prx",
         "*",

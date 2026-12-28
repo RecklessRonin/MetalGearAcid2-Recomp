@@ -1,0 +1,357 @@
+diff --git a/src/rt/ge.c b/src/rt/ge.c
+index 643973d..28ecf00 100644
+--- a/src/rt/ge.c
++++ b/src/rt/ge.c
+@@ -2615,6 +2615,29 @@ static void decode_model_vtx(uint32_t addr, const VFmt *vf, ModelVtx *out) {
+     out->nz = nz;
+ }
+ 
++/* A game can define SR_WIDE_PICTURE to show more of its scenes on wide screens (ultrawide.h):
++ * what is drawn to the screen is squeezed across by a factor that is 1 otherwise. */
++#ifdef SR_WIDE_PICTURE
++#include "ultrawide.h"
++static float s_wide_factor = 1.0f;
++static int s_wide_whole;            /* the picture used is itself a squeezed one */
++static int s_wide_scis[2] = {0, 479};
++
++static void wide_begin(const VFmt *vf) {
++    int scene = !vf->through && ge.proj[11] != 0.0f;
++    s_wide_factor = mga2_wide_draw(
++        ge.fbp, scene, ge.tex_enable && !ge.clear ? ge.tex_addr : 0, &s_wide_whole);
++    ge.scis_x1 = s_wide_scis[0];
++    ge.scis_x2 = s_wide_scis[1];
++    if (s_wide_factor < 1.0f) {
++        if (ge.scis_x1 > 0)
++            ge.scis_x1 = (int)floorf(mga2_wide_x((float)ge.scis_x1, s_wide_factor));
++        if (ge.scis_x2 < 479)
++            ge.scis_x2 = (int)ceilf(mga2_wide_x((float)ge.scis_x2 + 1.0f, s_wide_factor)) - 1;
++    }
++}
++#endif
++
+ /* Viewport/offset registers change per draw at most; decode them only when they do. */
+ typedef struct { float vp[6]; float off[2]; } ViewportCache;
+ static const ViewportCache *viewport_cache(void) {
+@@ -2883,6 +2906,9 @@ static void project_cvtx(const CVtx *c, Vtx *o) {
+     float off_x = off[0], off_y = off[1];
+ 
+     o->x = ndcx * vp_xs + vp_xc - off_x;
++#ifdef SR_WIDE_PICTURE
++    if (s_wide_factor < 1.0f) o->x = mga2_wide_x(o->x, s_wide_factor);
++#endif
+     o->y = ndcy * vp_ys + vp_yc - off_y;
+     float sz = ndcz * vp_zs + vp_zc;
+     o->z = sz < 0.0f ? 0.0f : sz > 65535.0f ? 65535.0f : sz;
+@@ -4328,6 +4354,9 @@ static void draw_bezier(uint32_t op) {
+     int count = points_u * points_v;
+     VFmt vf;
+     decode_vtype(ge.vtype, &vf);
++#ifdef SR_WIDE_PICTURE
++    wide_begin(&vf);
++#endif
+     int index_format = (int)((ge.vtype >> 11) & 3u);
+     uint32_t vbase = ge.vaddr;
+     uint32_t ibase = ge.iaddr;
+@@ -4405,6 +4434,9 @@ static void draw_spline(uint32_t op) {
+     int count = points_u * points_v;
+     VFmt vf;
+     decode_vtype(ge.vtype, &vf);
++#ifdef SR_WIDE_PICTURE
++    wide_begin(&vf);
++#endif
+     int index_format = (int)((ge.vtype >> 11) & 3u);
+     uint32_t vbase = ge.vaddr;
+     uint32_t ibase = ge.iaddr;
+@@ -4500,6 +4532,9 @@ static void draw_prim(uint32_t op) {
+     int type = (op >> 16) & 7;
+     int count = op & 0xFFFF;
+     VFmt vf; decode_vtype(ge.vtype, &vf);
++#ifdef SR_WIDE_PICTURE
++    wide_begin(&vf);
++#endif
+     sr_perf_counter_add(
+         vf.through
+             ? SR_PERF_GE_THROUGH_DRAWS
+@@ -4534,6 +4569,12 @@ static void draw_prim(uint32_t op) {
+             sr_perf_switch(SR_PERF_VERTEX_DECODE);
+         const Vtx *cached = cache_through_vertices(
+             vbase, ibase, idxfmt, &vf, count);
++#ifdef SR_WIDE_PICTURE
++        if (cached && !s_wide_whole)
++            mga2_wide_points(
++                &s_through_vertex_cache->x, &s_through_vertex_cache->y, (int)sizeof(Vtx),
++                count, type, ge.tex_enable && !ge.clear, ge.clear, s_wide_factor);
++#endif
+         sr_perf_switch(decode_previous);
+         if (type == 0) {           /* points */
+             for (int i = 0; i < count; i++) {
+@@ -5187,8 +5228,16 @@ void ge_execute_op(uint32_t op, uint32_t pc) {
+             /* Drawing region: the scissor (which the game also sets) bounds all writes. */
+             case GE_REGION1: case GE_REGION2: break;
+ 
+-            case GE_SCISSOR1: ge.scis_x1=data&0x3FF; ge.scis_y1=(data>>10)&0x3FF; break;
+-            case GE_SCISSOR2: ge.scis_x2=data&0x3FF; ge.scis_y2=(data>>10)&0x3FF; break;
++            case GE_SCISSOR1: ge.scis_x1=data&0x3FF; ge.scis_y1=(data>>10)&0x3FF;
++#ifdef SR_WIDE_PICTURE
++                s_wide_scis[0] = ge.scis_x1;
++#endif
++                break;
++            case GE_SCISSOR2: ge.scis_x2=data&0x3FF; ge.scis_y2=(data>>10)&0x3FF;
++#ifdef SR_WIDE_PICTURE
++                s_wide_scis[1] = ge.scis_x2;
++#endif
++                break;
+ 
+             /* ---- Depth / cull state ---- */
+             case GE_ZTESTENABLE:   ge.ztest_enable  = data & 1; break;
+diff --git a/src/rt/gpu_d3d12/present.cpp b/src/rt/gpu_d3d12/present.cpp
+index 8df1fed..fd8d687 100644
+--- a/src/rt/gpu_d3d12/present.cpp
++++ b/src/rt/gpu_d3d12/present.cpp
+@@ -1,4 +1,7 @@
+ #include "present.h"
++#ifdef SR_WIDE_PICTURE
++#include "ultrawide.h"
++#endif
+ 
+ #include "device.h"
+ #include "framebuffer.h"
+@@ -304,6 +307,20 @@ bool ged3d12_present_record(
+ 
+     GeD3D12PresentViewport layout = {};
+     ged3d12_present_viewport(output_width, output_height, &layout);
++#ifdef SR_WIDE_PICTURE
++    mga2_wide_window((int)output_width, (int)output_height);
++    if (mga2_wide_shown_factor() < 1.0f) {
++        const int width = mga2_wide_width((int)output_width, (int)output_height);
++        layout.viewport.TopLeftX = (float)(((int)output_width - width) / 2);
++        layout.viewport.TopLeftY = 0.0f;
++        layout.viewport.Width = (float)width;
++        layout.viewport.Height = (float)output_height;
++        layout.scissor.left = (LONG)layout.viewport.TopLeftX;
++        layout.scissor.top = 0;
++        layout.scissor.right = layout.scissor.left + width;
++        layout.scissor.bottom = (LONG)output_height;
++    }
++#endif
+     command_list->RSSetViewports(1, &layout.viewport);
+     command_list->RSSetScissorRects(1, &layout.scissor);
+     command_list->SetGraphicsRootSignature(s_present_root_signature);
+diff --git a/src/rt/gpu_sdl3vk/sdl3vk.c b/src/rt/gpu_sdl3vk/sdl3vk.c
+index 6559544..2c6e5bb 100644
+--- a/src/rt/gpu_sdl3vk/sdl3vk.c
++++ b/src/rt/gpu_sdl3vk/sdl3vk.c
+@@ -24,6 +24,9 @@
+ #include <stdlib.h>
+ #include <string.h>
+ 
++#ifdef SR_WIDE_PICTURE
++#include "ultrawide.h"
++#endif
+ #define PSP_W 480
+ #define PSP_H 272
+ 
+@@ -524,6 +527,10 @@ static int present_common(VkImage src, int srcw, int srch, int do_upload) {
+         int dw = (int)s_swap_ext.width, dh = (int)s_swap_ext.height;
+         int vw = dw, vh = dw * PSP_H / PSP_W;
+         if (vh > dh) { vh = dh; vw = dh * PSP_W / PSP_H; }
++#ifdef SR_WIDE_PICTURE
++        mga2_wide_window(dw, dh);
++        if (mga2_wide_shown_factor() < 1.0f) { vh = dh; vw = mga2_wide_width(dw, dh); }
++#endif
+         int x0 = (dw - vw) / 2, y0 = (dh - vh) / 2;
+         VkImageBlit blt = {0};
+         blt.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+diff --git a/src/rt/graphics_config.c b/src/rt/graphics_config.c
+index 3f6e69b..696a196 100644
+--- a/src/rt/graphics_config.c
++++ b/src/rt/graphics_config.c
+@@ -122,6 +122,7 @@ void sr_graphics_config_defaults(SrGraphicsConfig *config) {
+     config->smooth_surfaces = 0u;
+     config->smooth_video = 0u;
+     config->smooth_text = 0u;
++    config->ultrawide = 1u;
+     config->autosave = 1u;
+     for (int i = 0; i < SR_GRAPHICS_PLACES; i++) {
+         config->places[i].x = config->places[i].y = 0;
+@@ -393,6 +394,7 @@ int sr_graphics_config_parse(
+                    text_equal(name, "smooth_surfaces") ||
+                    text_equal(name, "smooth_video") ||
+                    text_equal(name, "smooth_text") ||
++                   text_equal(name, "ultrawide") ||
+                    text_equal(name, "autosave")) {
+             int parsed = toggle_from_name(value);
+             uint32_t *chosen =
+@@ -404,6 +406,7 @@ int sr_graphics_config_parse(
+                 text_equal(name, "smooth_surfaces") ? &config->smooth_surfaces :
+                 text_equal(name, "smooth_video") ? &config->smooth_video :
+                 text_equal(name, "smooth_text") ? &config->smooth_text :
++                text_equal(name, "ultrawide") ? &config->ultrawide :
+                 &config->autosave;
+             if (parsed < 0) {
+                 set_error(
+@@ -413,6 +416,7 @@ int sr_graphics_config_parse(
+             }
+             setting = chosen == &config->autosave ? 1u << 31 :
+                       chosen == &config->smooth_text ? 1u << 29 :
++                      chosen == &config->ultrawide ? 1u << 30 :
+                       512u << (chosen - &config->hide_labels);
+             if (seen & setting) {
+                 set_error(
+@@ -618,7 +622,8 @@ int sr_graphics_config_save(
+         config->hide_status > 1u || config->hide_dial > 1u ||
+         config->hide_buttons > 1u ||
+         config->smooth_surfaces > 1u || config->smooth_video > 1u ||
+-        config->smooth_text > 1u || config->autosave > 1u) {
++        config->smooth_text > 1u || config->autosave > 1u ||
++        config->ultrawide > 1u) {
+         set_error(
+             error, error_size, 0,
+             "graphics config contains invalid values", NULL);
+@@ -648,7 +653,7 @@ int sr_graphics_config_save(
+     }
+     ok = fprintf(
+             file,
+-        "# PSP recomp graphics config v12\n"
++        "# PSP recomp graphics config v13\n"
+         "renderer = %s\n"
+         "internal_resolution = %u\n"
+         "texture_scale = %u\n"
+@@ -666,7 +671,8 @@ int sr_graphics_config_save(
+         "smooth_surfaces = %s\n"
+         "smooth_video = %s\n"
+         "smooth_text = %s\n"
+-        "autosave = %s\n",
++        "autosave = %s\n"
++        "ultrawide = %s\n",
+         renderer, config->internal_resolution,
+         config->texture_scale, config->d3d12_full_rate,
+         anti_aliasing, config->skip_startup ? "on" : "off",
+@@ -680,7 +686,8 @@ int sr_graphics_config_save(
+         config->smooth_surfaces ? "on" : "off",
+         config->smooth_video ? "on" : "off",
+         config->smooth_text ? "on" : "off",
+-        config->autosave ? "on" : "off") > 0;
++        config->autosave ? "on" : "off",
++        config->ultrawide ? "on" : "off") > 0;
+     for (int i = 0; ok && i < SR_GRAPHICS_PLACES; i++) {
+         const SrGraphicsPlace *place = &config->places[i];
+         if (place->x || place->y || place->size != 100)     /* only what was changed */
+diff --git a/src/rt/graphics_config.h b/src/rt/graphics_config.h
+index 68f48c0..81fe243 100644
+--- a/src/rt/graphics_config.h
++++ b/src/rt/graphics_config.h
+@@ -59,6 +59,7 @@ typedef struct SrGraphicsConfig {
+     uint32_t smooth_text;       /* the edges of large and small letters */
+     uint32_t autosave;          /* keep a save of its own at the safe points */
+     SrGraphicsPlace places[SR_GRAPHICS_PLACES];
++    uint32_t ultrawide;         /* more of the scene on screens wider than 16:9 */
+ } SrGraphicsConfig;
+ 
+ void sr_graphics_config_defaults(SrGraphicsConfig *config);
+diff --git a/src/rt/gui.c b/src/rt/gui.c
+index f965f04..66a8799 100644
+--- a/src/rt/gui.c
++++ b/src/rt/gui.c
+@@ -25,6 +25,9 @@
+ #include <stdio.h>
+ #include <string.h>
+ 
++#ifdef SR_WIDE_PICTURE
++#include "ultrawide.h"
++#endif
+ #define PSP_W 480
+ #define PSP_H 272
+ 
+@@ -106,7 +109,12 @@ static void win_mouse_pointer(HWND window, LPARAM l) {
+     if (GetForegroundWindow() != window || !GetClientRect(window, &client)) return;
+     sr_mouse_pointer(
+         &s_mouse, (float)(short)LOWORD(l), (float)(short)HIWORD(l),
+-        (float)client.right, (float)client.bottom, 1);
++        (float)client.right, (float)client.bottom,
++#ifdef SR_WIDE_PICTURE
++        mga2_wide_factor() >= 1.0f);
++#else
++        1);
++#endif
+ }
+ 
+ static void win_mouse_event(HWND window, UINT message, WPARAM w) {
+@@ -817,7 +825,18 @@ void gui_present(uint32_t fbaddr, int fmt, uint32_t stride) {
+     convert_fb(fbaddr, fmt, stride);
+     HDC dc = GetDC(s_hwnd);
+     RECT cr; GetClientRect(s_hwnd, &cr);
+-    StretchDIBits(dc, 0, 0, cr.right, cr.bottom, 0, 0, PSP_W, PSP_H,
++    int left = 0, width = cr.right;
++#ifdef SR_WIDE_PICTURE
++    mga2_wide_window(cr.right, cr.bottom);
++    if (mga2_wide_factor() < 1.0f) {
++        width = mga2_wide_shown_factor() < 1.0f
++            ? mga2_wide_width(cr.right, cr.bottom) : cr.bottom * PSP_W / PSP_H;
++        left = (cr.right - width) / 2;
++        PatBlt(dc, 0, 0, left, cr.bottom, BLACKNESS);
++        PatBlt(dc, left + width, 0, cr.right - left - width, cr.bottom, BLACKNESS);
++    }
++#endif
++    StretchDIBits(dc, left, 0, width, cr.bottom, 0, 0, PSP_W, PSP_H,
+                   s_px, &s_bmi, DIB_RGB_COLORS, SRCCOPY);
+     ReleaseDC(s_hwnd, dc);
+ 
+diff --git a/src/rt/hle.c b/src/rt/hle.c
+index db672c5..00e2b3d 100644
+--- a/src/rt/hle.c
++++ b/src/rt/hle.c
+@@ -3905,6 +3905,9 @@ static void runtime_exit_cleanly(int code) {
+     _Exit(code);
+ }
+ 
++#ifdef SR_WIDE_PICTURE
++#include "ultrawide.h"
++#endif
+ static void display_present(const SrDisplayFramebuffer *framebuffer) {
+     LONGLONG perf_entry;
+     LONGLONG perf_exit;
+@@ -3923,6 +3926,9 @@ static void display_present(const SrDisplayFramebuffer *framebuffer) {
+     sr_perf_snapshot(&phases);
+     framebuffer_stats_valid =
+         gui_framebuffer_stats(&framebuffer_stats);
++#ifdef SR_WIDE_PICTURE
++    mga2_wide_shown(framebuffer->address);
++#endif
+ #ifdef SR_PRESENT_OVERLAY
+     SR_PRESENT_OVERLAY(
+         framebuffer->address, framebuffer->format, framebuffer->stride);
+@@ -3932,6 +3938,9 @@ static void display_present(const SrDisplayFramebuffer *framebuffer) {
+     gui_present(
+         framebuffer->address, (int)framebuffer->format,
+         framebuffer->stride);
++#ifdef SR_WIDE_PICTURE
++    mga2_wide_done();
++#endif
+     sr_perf_switch(previous_category);
+     perf_exit = present_perf_entry();
+     backend_timing_valid =
+diff --git a/src/rt/mpeg.c b/src/rt/mpeg.c
+index 583f725..52289dd 100644
+--- a/src/rt/mpeg.c
++++ b/src/rt/mpeg.c
+@@ -15,6 +15,9 @@
+ #if defined(SR_SDL3VK) || defined(SR_D3D12)
+ /* Media Foundation H.264 decode (h264_mf.c): real movie frames for Windows GPU builds. */
+ #include "film_mod.h"
++#ifdef SR_WIDE_PICTURE
++#include "ultrawide.h"
++#endif
+ int  sr_h264_create(void);
+ void sr_h264_destroy(int id);
+ void sr_h264_feed(int id, const uint8_t *data, uint32_t len);
+@@ -635,6 +638,9 @@ uint32_t mpeg_avc_decode(uint32_t mpegAddr, uint32_t auAddr, uint32_t frameWidth
+                                  (int)frameWidth, ctx->pixelMode);
+         if (gotFrame > 0) {
+             mga2_film_next(SR_HOST(buffer), outputBytes / 272u, (unsigned)ctx->h264Frames);
++#ifdef SR_WIDE_PICTURE
++            mga2_wide_film(buffer);
++#endif
+             ctx->h264Frames++;
+         }
+     }

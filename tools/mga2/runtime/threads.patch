@@ -1,0 +1,164 @@
+diff --git a/src/rt/hle.c b/src/rt/hle.c
+index d6ccbd0..ca58a13 100644
+--- a/src/rt/hle.c
++++ b/src/rt/hle.c
+@@ -261,7 +261,7 @@ static uint32_t h_DelayThread(CpuState *s) {
+     sr_boot_uid_delay_checkpoint();
+     sched_delay_current(A0);
+     s_skip_deadbeef = 1;
+-    return 0;
++    return sched_wait_released() ? 0x800201aau : 0;
+ }
+ static uint32_t h_ChangeThreadPriority(CpuState *s) { sched_set_priority(A0, (int)A1); return 0; }
+ static uint32_t h_TerminateDeleteThread(CpuState *s) {
+@@ -273,10 +273,15 @@ static uint32_t h_GetThreadIdSched(CpuState *s) { (void)s; return sched_current_
+ static uint32_t h_GetThreadPriority(CpuState *s) { (void)s; return (uint32_t)sched_current_priority(); }
+ static uint32_t h_SleepThread(CpuState *s) { (void)s;
+     if (getenv("SR_WAKELOG")) { static int n=0; if (n++<8) fprintf(stderr, "SLEEP uid=0x%x\n", sched_current_uid()); }
+-    sched_thread_sleep(); return 0; }
++    sched_thread_sleep(); return sched_wait_released() ? 0x800201aau : 0; }
+ static uint32_t h_WakeupThread(CpuState *s) {
+     if (getenv("SR_WAKELOG")) { static int n=0; if (n++<8) fprintf(stderr, "WAKEUP target=0x%x (from 0x%x)\n", A0, sched_current_uid()); }
+     sched_thread_wakeup(A0); sched_preempt(); return 0; }
++static uint32_t h_ReleaseWaitThread(CpuState *s) {
++    uint32_t result = sched_release_wait(A0);
++    if (!result) sched_preempt();
++    return result;
++}
+ static uint32_t h_CancelWakeupThread(CpuState *s) {
+     int old = sched_thread_cancel_wakeup(A0);
+     if (getenv("SR_WAKELOG")) { static int n=0; if (n++<8) fprintf(stderr, "CANCEL_WAKE target=0x%x old=%d (from 0x%x)\n", A0, old, sched_current_uid()); }
+@@ -284,7 +289,10 @@ static uint32_t h_CancelWakeupThread(CpuState *s) {
+ }
+ static uint32_t h_WaitThreadEnd(CpuState *s) {
+     uint32_t uid = A0;
+-    while (!sched_is_dormant(uid)) sched_block_on(uid);
++    while (!sched_is_dormant(uid)) {
++        sched_block_on(uid);
++        if (sched_wait_released()) return 0x800201aau;   /* RELEASE_WAIT */
++    }
+     return 0;
+ }
+ static uint32_t h_ReferThreadRunStatus(CpuState *s) {
+@@ -4744,6 +4752,7 @@ static uint32_t h_WaitSema(CpuState *s) {
+         } else {
+             sched_block_on(uid);
+         }
++        if (sched_wait_released()) return 0x800201aau;   /* RELEASE_WAIT */
+         m = sync_find(uid); if (!m) return 0x80020000;
+     }
+     m->count -= need;
+@@ -4813,6 +4822,7 @@ static uint32_t h_WaitEventFlag(CpuState *s) {
+         } else {
+             sched_block_on(uid);
+         }
++        if (sched_wait_released()) return 0x800201aau;   /* RELEASE_WAIT */
+         m = sync_find(uid); if (!m) return 0x80020000;
+     }
+     if (outp) MEM_W32(outp, m->pattern);
+@@ -4865,6 +4875,7 @@ void sr_hle_init(void) {
+     sr_hle_register(0x94aa61ee, "sceKernelGetThreadCurrentPriority", h_GetThreadPriority);
+     sr_hle_register(0x9ace131e, "sceKernelSleepThread", h_SleepThread);
+     sr_hle_register(0xd59ead2f, "sceKernelWakeupThread", h_WakeupThread);
++    sr_hle_register(0x2c34e053, "sceKernelReleaseWaitThread", h_ReleaseWaitThread);
+     sr_hle_register(0xfccfad26, "sceKernelCancelWakeupThread", h_CancelWakeupThread);
+     sr_hle_register(0x278c0df5, "sceKernelWaitThreadEnd", h_WaitThreadEnd);
+     sr_hle_register(0x840e8133, "sceKernelWaitThreadEndCB", h_WaitThreadEndCB);
+@@ -4923,6 +4934,7 @@ void sr_hle_init(void) {
+     sr_hle_register(0xe83742ba, "sceUmdDeactivate", h_UmdDeactivate);
+     sr_hle_register(0x87533940, "sceUmdReplaceProhibit", h_ok);
+     sr_hle_register(0x8ef08fce, "sceUmdWaitDriveStat", h_ok);
++    sr_hle_register(0x4a9e5e29, "sceUmdWaitDriveStatCB", h_ok);
+     sr_hle_register(0x617f3fe6, "sceDmacMemcpy", h_DmacMemcpy);
+     /* sceMpeg: faithful port (src/rt/mpeg.c). Drives the PSMF intro to completion. */
+     sr_hle_register(0x682a619b, "sceMpegInit", h_MpegInit);
+diff --git a/src/rt/recomp.h b/src/rt/recomp.h
+index 6ca59ec..6174765 100644
+--- a/src/rt/recomp.h
++++ b/src/rt/recomp.h
+@@ -375,6 +375,8 @@ void     sched_thread_sleep(void);                  /* sceKernelSleepThread[CB]
+ void     sched_thread_wakeup(uint32_t uid);         /* sceKernelWakeupThread (banks if not asleep) */
+ void     sched_set_priority(uint32_t uid, int priority);   /* sceKernelChangeThreadPriority */
+ void     sched_terminate_thread(uint32_t uid);      /* sceKernelTerminate[Delete]Thread */
++uint32_t sched_release_wait(uint32_t uid);          /* sceKernelReleaseWaitThread */
++int      sched_wait_released(void);                 /* the wait that just returned was released */
+ int      sched_thread_cancel_wakeup(uint32_t uid);  /* sceKernelCancelWakeupThread; uid 0=current */
+ typedef struct SrThreadStatus {
+     char name[32];
+diff --git a/src/rt/sched.c b/src/rt/sched.c
+index 5ff4af7..4781967 100644
+--- a/src/rt/sched.c
++++ b/src/rt/sched.c
+@@ -65,6 +65,7 @@ typedef struct {
+     int      deleted;            /* slot free for reuse once its fiber is gone */
+     int      delete_on_exit;     /* the module start thread: deleted when its entry returns */
+     int      cb_wait;            /* in a ...CB wait: notified callbacks run on this thread */
++    int      released;           /* woken by sceKernelReleaseWaitThread, not by the event */
+     int      cb_woken;           /* readied only to run callbacks; the wait resumes afterwards */
+     SrHleThreadFn hle_entry;      /* host HLE helper body, instead of a recompiled guest entry */
+     uint32_t hle_arg;
+@@ -699,6 +700,7 @@ void sched_delay_current(uint32_t usec) {
+     uint64_t deadline = s_vtime_us + (usec ? usec : 1);
+     do {
+         memcpy(&t->saved, s_cpu, sizeof(CpuState));
++        t->released = 0;
+         t->state = TH_WAIT_DELAY;
+         t->wake = deadline;
+         switch_to_scheduler();
+@@ -740,6 +742,7 @@ void sched_block_on(uint32_t obj) {
+     TCB *t = &s_tcb[s_cur];
+     if (t->cb_wait && sr_cb_run_pending(s_cpu, t->uid)) return;
+     memcpy(&t->saved, s_cpu, sizeof(CpuState));
++    t->released = 0;
+     t->state = TH_WAIT_OBJ;
+     t->wait_obj = obj;
+     t->wake = (uint64_t)-1;     /* infinite: only sched_wake releases it */
+@@ -756,11 +759,12 @@ int sched_block_on_timeout(uint32_t obj, uint32_t usec) {
+     uint64_t deadline = s_vtime_us + (usec ? usec : 1);
+     if (t->cb_wait && sr_cb_run_pending(s_cpu, t->uid)) return 0;
+     memcpy(&t->saved, s_cpu, sizeof(CpuState));
++    t->released = 0;
+     t->state = TH_WAIT_OBJ;
+     t->wait_obj = obj;
+     t->wake = deadline;
+     switch_to_scheduler();
+-    if (cb_wake_handled(t)) return 0;
++    if (cb_wake_handled(t) || t->released) return 0;
+     vtime_refresh();
+     return s_vtime_us >= deadline;   /* resumed: timed out if the deadline has passed */
+ }
+@@ -785,6 +789,7 @@ void sched_thread_sleep(void) {
+     for (;;) {
+         if (t->wakeups > 0) { t->wakeups--; return; }   /* pending wakeup: don't block */
+         t->sleeping = 1;
++        t->released = 0;
+         memcpy(&t->saved, s_cpu, sizeof(CpuState));
+         t->state = TH_WAIT_OBJ;
+         t->wait_obj = t->uid;   /* sleep marker: woken only by sched_thread_wakeup(uid) */
+@@ -809,6 +814,26 @@ void sched_thread_wakeup(uint32_t uid) {
+     }
+ }
+ 
++/* sceKernelReleaseWaitThread(uid): end another thread's wait whatever it waits for. That wait
++ * returns SCE_KERNEL_ERROR_RELEASE_WAIT. */
++uint32_t sched_release_wait(uint32_t uid) {
++    TCB *t = tcb_by_uid(uid);
++    if (!uid || uid == sched_current_uid()) return 0x80020197u;             /* ILLEGAL_THID */
++    if (!t) return 0x80020198u;                                             /* UNKNOWN_THID */
++    if (t->state != TH_WAIT_OBJ && t->state != TH_WAIT_DELAY) return 0x800201a6u;   /* NOT_WAIT */
++    t->released = 1;
++    t->sleeping = 0;
++    t->state = TH_READY;
++    return 0;
++}
++
++/* Was the current thread's last wait ended that way? */
++int sched_wait_released(void) {
++    if (s_cur < 0 || !s_tcb[s_cur].released) return 0;
++    s_tcb[s_cur].released = 0;
++    return 1;
++}
++
+ /* sceKernelCancelWakeupThread(uid): returns the number of pending wakeups and clears them.
+  * Passing uid 0 targets the current thread; ACX does this once per frame before sleeping. */
+ int sched_thread_cancel_wakeup(uint32_t uid) {

@@ -1,0 +1,229 @@
+diff --git a/src/rt/gpu_d3d12/device.cpp b/src/rt/gpu_d3d12/device.cpp
+index eecbd34..97ce032 100644
+--- a/src/rt/gpu_d3d12/device.cpp
++++ b/src/rt/gpu_d3d12/device.cpp
+@@ -1369,7 +1369,7 @@ static void poll_input(int *quit) {
+             *quit = 1;
+             break;
+         case SDL_EVENT_KEY_DOWN:
+-            if (event.key.key == SDLK_ESCAPE && !event.key.repeat && !sr_input_typing()) *quit = 1;
++            if (event.key.key == SDLK_ESCAPE && !event.key.repeat) sr_input_escape();
+             if (event.key.key == SDLK_F10 && !event.key.repeat && !sr_input_typing())
+                 dump_ge_state_hotkey();
+             if (event.key.key == SDLK_F11 && !event.key.repeat && !sr_input_typing())
+@@ -1380,6 +1380,7 @@ static void poll_input(int *quit) {
+         }
+     }
+ 
++    sr_sdl_wait_while_away(s_window);
+     const bool *keys = SDL_GetKeyboardState(nullptr);
+     sr_mouse_poll(&s_mouse);
+     sr_sdl_pointer_update(&s_pads);
+diff --git a/src/rt/gpu_sdl3vk/sdl3vk.c b/src/rt/gpu_sdl3vk/sdl3vk.c
+index c173681..82a8daa 100644
+--- a/src/rt/gpu_sdl3vk/sdl3vk.c
++++ b/src/rt/gpu_sdl3vk/sdl3vk.c
+@@ -402,7 +402,7 @@ static void poll_input(int *quit) {
+         switch (ev.type) {
+         case SDL_EVENT_QUIT: *quit = 1; break;
+         case SDL_EVENT_KEY_DOWN:
+-            if (ev.key.key == SDLK_ESCAPE && !ev.key.repeat && !sr_input_typing()) *quit = 1;
++            if (ev.key.key == SDLK_ESCAPE && !ev.key.repeat) sr_input_escape();
+             if (ev.key.key == SDLK_F11 && !ev.key.repeat && !sr_input_typing())
+                 toggle_fullscreen();
+             break;
+@@ -410,6 +410,7 @@ static void poll_input(int *quit) {
+         }
+     }
+ 
++    sr_sdl_wait_while_away(s_win);
+     const bool *k = SDL_GetKeyboardState(NULL);
+     sr_mouse_poll(&s_mouse);
+     sr_sdl_pointer_update(&s_pads);
+diff --git a/src/rt/gui.c b/src/rt/gui.c
+index 3471918..4084fb4 100644
+--- a/src/rt/gui.c
++++ b/src/rt/gui.c
+@@ -320,7 +320,7 @@ static void win_typed(HWND h, UINT m, WPARAM w, LPARAM l) {
+ 
+ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
+     if (m == WM_CLOSE || m == WM_DESTROY) { PostQuitMessage(0); return 0; }
+-    if (m == WM_KEYDOWN && w == VK_ESCAPE && !(l & 0x40000000) && !sr_input_typing()) { PostQuitMessage(0); return 0; }
++    if (m == WM_KEYDOWN && w == VK_ESCAPE && !(l & 0x40000000) && !sr_input_typing()) { sr_input_escape(); return 0; }
+     if (m == WM_KEYDOWN) sr_input_note_device(SR_DEVICE_KEYBOARD, 0);
+     if (sr_input_typing() && (m == WM_KEYDOWN || m == WM_CHAR)) win_typed(h, m, w, l);
+     if (m >= WM_LBUTTONDOWN && m <= WM_XBUTTONDBLCLK)
+@@ -793,7 +793,20 @@ void gui_present(uint32_t fbaddr, int fmt, uint32_t stride) {
+         TranslateMessage(&msg);
+         DispatchMessageA(&msg);
+     }
+-    sr_mouse_poll(&s_mouse);
++    {       /* wait while another window is in use, once ours has been */
++        static int been;
++        const SrGraphicsConfig *config = sr_graphics_config_get();
++        been |= GetForegroundWindow() == s_hwnd && !getenv("SR_NOPAUSE");
++        while (been && config && config->pause_unfocused && GetForegroundWindow() != s_hwnd &&
++               IsWindow(s_hwnd)) {
++            if (PeekMessageA(&msg, 0, 0, 0, PM_REMOVE)) {
++                if (msg.message == WM_QUIT) _Exit(0);
++                TranslateMessage(&msg);
++                DispatchMessageA(&msg);
++            } else Sleep(30);
++        }
++    }
++    sr_mouse_poll(&s_mouse);
+     PadState pad;
+     read_pad(&pad);
+     for (int i = 1; pad.present && i <= SR_PAD_RIGHT_STICK; i++)
+diff --git a/src/rt/hle.c b/src/rt/hle.c
+index 6b65af0..3461692 100644
+--- a/src/rt/hle.c
++++ b/src/rt/hle.c
+@@ -69,6 +69,9 @@ __declspec(noreturn) void SR_STOPPED(int code);
+ #endif
+ #endif
+ 
++#ifdef SR_STARTUP_OVER
++int SR_STARTUP_OVER(void);
++#endif
+ #ifdef SR_SKIP_STARTUP_HOOK
+ void SR_SKIP_STARTUP_HOOK(uint32_t presentation);
+ #endif
+@@ -3069,6 +3072,9 @@ static uint32_t h_CtrlButtons(void) {
+         const uint32_t first =
+             (uint32_t)SR_SKIP_STARTUP_INPUT_START;
+         if (config && config->skip_startup &&
++#ifdef SR_STARTUP_OVER
++            SR_STARTUP_OVER() < 2 &&
++#endif
+             s_present_count >= first &&
+             s_present_count < (uint32_t)SR_SKIP_STARTUP_INPUT_END &&
+             (s_present_count - first) %
+diff --git a/src/rt/input_config.c b/src/rt/input_config.c
+index 560ef68..22b41ee 100644
+--- a/src/rt/input_config.c
++++ b/src/rt/input_config.c
+@@ -1306,6 +1306,18 @@ void sr_input_set_typing(int typing) {
+     s_typing = typing;
+ }
+ 
++static int s_escape;
++
++void sr_input_escape(void) {
++    if (!sr_input_typing()) s_escape = 4;
++}
++
++uint32_t sr_input_escape_buttons(void) {
++    if (!s_escape) return 0;
++    s_escape--;
++    return 0x4000u;
++}
++
+ int sr_input_typing(void) {
+     return s_typing || (s_typed && GetTickCount64() - s_typed < 500);
+ }
+diff --git a/src/rt/input_config.h b/src/rt/input_config.h
+index 3bb09d2..83ed50c 100644
+--- a/src/rt/input_config.h
++++ b/src/rt/input_config.h
+@@ -178,9 +178,12 @@ int sr_input_config_label(
+     char *text, size_t text_size);
+ 
+ int sr_input_init(void);
+-/* While text is being typed the keyboard presses no buttons, and Escape does not quit. */
++/* While text is being typed the keyboard presses no buttons, and Escape goes to it. */
+ void sr_input_set_typing(int typing);
+ int sr_input_typing(void);
++/* Escape goes back, as Cross does. It is not a key that can be given to another button. */
++void sr_input_escape(void);
++uint32_t sr_input_escape_buttons(void);     /* call once per poll */
+ /* What is typed meanwhile, in the player's own keyboard layout: the window adds characters or one
+  * of these, and the screen that asked takes them out one by one, 0 when there are no more. */
+ enum {
+diff --git a/src/rt/input_sdl.h b/src/rt/input_sdl.h
+index 5049466..4df1b70 100644
+--- a/src/rt/input_sdl.h
++++ b/src/rt/input_sdl.h
+@@ -1,6 +1,7 @@
+ #ifndef PSP_RECOMP_INPUT_SDL_H
+ #define PSP_RECOMP_INPUT_SDL_H
+ 
++#include "graphics_config.h"
+ #include "input_config.h"
+ #include "mouse_input.h"
+ 
+@@ -187,6 +188,27 @@ static inline void sr_sdl_options_update(SDL_Window *window, const SrSdlPads *pa
+     }
+ }
+ 
++/* Wait while the player is in another window. Only after they have been in this one, so that a
++ * game started behind other windows still starts. */
++static inline void sr_sdl_wait_while_away(SDL_Window *window) {
++    static int been;
++    const SrGraphicsConfig *config = sr_graphics_config_get();
++    if (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS) {
++        been = 1;
++        return;
++    }
++    if (!been || !config || !config->pause_unfocused || getenv("SR_NOPAUSE")) return;
++    char name[128];
++    SDL_strlcpy(name, SDL_GetWindowTitle(window), sizeof(name));
++    SDL_SetWindowTitle(window, "Paused - click here to go on");
++    while (!(SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS) &&
++           !SDL_HasEvent(SDL_EVENT_QUIT)) {
++        SDL_Delay(30);
++        SDL_PumpEvents();
++    }
++    SDL_SetWindowTitle(window, name);
++}
++
+ static inline int sr_sdl_pads_find(const SrSdlPads *pads, SDL_JoystickID id) {
+     for (int i = 0; i < pads->count; i++)
+         if (SDL_GetGamepadID(pads->open[i]) == id) return i;
+diff --git a/src/rt/mouse_input.h b/src/rt/mouse_input.h
+index 07d4805..b427e38 100644
+--- a/src/rt/mouse_input.h
++++ b/src/rt/mouse_input.h
+@@ -142,7 +142,8 @@ static inline uint32_t sr_input_buttons_with_mouse(
+     pointer = SR_MENU_POINTER(mouse);
+ #endif
+     uint32_t buttons = sr_input_buttons(
+-        key_down, key_context, sr_mouse_down, mouse, pad_down, pad_context);
++        key_down, key_context, sr_mouse_down, mouse, pad_down, pad_context) |
++        sr_input_escape_buttons();
+     if (!buttons) return pointer;
+     mouse->other_input = 1;
+     return buttons;
+diff --git a/src/rt/sched.c b/src/rt/sched.c
+index c67d589..ee94e19 100644
+--- a/src/rt/sched.c
++++ b/src/rt/sched.c
+@@ -219,6 +219,19 @@ static LONGLONG s_qpc0;
+ static double s_vbl_next;            /* QPC counts: when the next vblank is due */
+ static uint64_t s_vbl_next_us = 0;   /* same deadline on the s_vtime_us scale (cheap compare) */
+ 
++/* A game can define SR_STARTUP_OVER: 1 once its title screen is there, 2 once its menu is. */
++#ifdef SR_STARTUP_OVER
++int SR_STARTUP_OVER(void);
++#endif
++static int startup_over(void) {
++#ifdef SR_STARTUP_OVER
++    const char *fast_forward = getenv("SR_FAST_FORWARD_PRESENT");
++    return !(fast_forward && fast_forward[0]) && SR_STARTUP_OVER() != 0;
++#else
++    return 0;
++#endif
++}
++
+ static uint32_t configured_fast_forward_present(void) {
+ #ifdef SR_SKIP_STARTUP_PRESENT
+     const SrGraphicsConfig *config = sr_graphics_config_get();
+@@ -281,7 +294,7 @@ static void pace_update_mode(void) {
+         }
+     } else {
+         if (!s_fast_forwarding ||
+-            sr_present_count() < s_fast_forward_present) {
++            (sr_present_count() < s_fast_forward_present && !startup_over())) {
+             return;
+         }
+         QueryPerformanceCounter(&now);

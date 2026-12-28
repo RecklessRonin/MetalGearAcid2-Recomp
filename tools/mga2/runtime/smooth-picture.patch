@@ -1,0 +1,490 @@
+diff --git a/src/rt/gpu_d3d12/device.cpp b/src/rt/gpu_d3d12/device.cpp
+index dd723a3..eaa1751 100644
+--- a/src/rt/gpu_d3d12/device.cpp
++++ b/src/rt/gpu_d3d12/device.cpp
+@@ -26,6 +26,7 @@
+ extern "C" {
+ #include "../recomp.h"
+ #include "../window_mode.h"
++#include "picture_filter.h"
+ }
+ 
+ #define PSP_W 480
+@@ -1613,9 +1614,15 @@ static bool record_vertex_batches(const GeD3D12VertexFrame *frame) {
+  * only write it out, never read the heap back to duplicate rows. */
+ static uint32_t s_scaled_present_row[PSP_W * 8];
+ 
++static uint32_t s_film_picture[PSP_W * PSP_H];
++
+ static void convert_framebuffer(
+     uint8_t *destination, UINT row_pitch, uint32_t scale,
+     uint32_t fbaddr, int format, uint32_t stride) {
++    const SrGraphicsConfig *config = sr_graphics_config_get();
++    const bool smooth = scale > 1u && scale <= MGA2_FILM_SCALE_MAX && config &&
++                        config->smooth_video &&
++                        mga2_film_shown(SR_HOST(fbaddr), stride * (format == 3 ? 4u : 2u));
+     for (int y = 0; y < PSP_H; y++) {
+         uint32_t *row = s_scaled_present_row;
+         for (int x = 0; x < PSP_W; x++) {
+@@ -1645,14 +1652,20 @@ static void convert_framebuffer(
+             uint32_t color =
+                 0xff000000u | ((uint32_t)red << 16) |
+                 ((uint32_t)green << 8) | (uint32_t)blue;
++            if (smooth) {
++                s_film_picture[y * PSP_W + x] = color;
++                continue;
++            }
+             for (uint32_t sx = 0; sx < scale; sx++)
+                 row[(uint32_t)x * scale + sx] = color;
+         }
++        if (smooth) continue;
+         for (uint32_t sy = 0; sy < scale; sy++)
+             memcpy(
+                 destination + ((UINT64)y * scale + sy) * row_pitch,
+                 row, (size_t)PSP_W * scale * 4u);
+     }
++    if (smooth) mga2_film_enlarge(s_film_picture, scale, destination, row_pitch);
+ }
+ 
+ static int device_present(uint32_t fbaddr, int format, uint32_t stride) {
+@@ -1996,8 +2009,10 @@ bool ged3d12_graphics_wait_idle(void) {
+         s_graphics_event, "wait for D3D12 texture cache eviction") != 0;
+ }
+ void ged3d12_set_coarse_shading(bool enabled) {
++    const SrGraphicsConfig *config = sr_graphics_config_get();
+     D3D12_SHADING_RATE rate =
+-        enabled ? s_direct_shading_rate : D3D12_SHADING_RATE_1X1;
++        enabled && !(config && config->smooth_surfaces)
++            ? s_direct_shading_rate : D3D12_SHADING_RATE_1X1;
+     if (!s_command_list5 || rate == s_current_shading_rate) return;
+     s_command_list5->RSSetShadingRate(rate, nullptr);
+     s_current_shading_rate = rate;
+diff --git a/src/rt/gpu_d3d12/framebuffer.cpp b/src/rt/gpu_d3d12/framebuffer.cpp
+index 88db059..7c33296 100644
+--- a/src/rt/gpu_d3d12/framebuffer.cpp
++++ b/src/rt/gpu_d3d12/framebuffer.cpp
+@@ -4,7 +4,9 @@
+ #include "texture.h"
+ 
+ extern "C" {
++#include "../graphics_config.h"
+ #include "../recomp.h"
++#include "picture_filter.h"
+ }
+ 
+ #include <stdio.h>
+@@ -428,6 +430,30 @@ static bool immediate_submit(void) {
+     return true;
+ }
+ 
++/* A film frame is written here by the decoder at the game's own size: draw it over smoothly. */
++static void upload_film(const ColorTarget *target, uint32_t *destination, uint32_t row_pitch) {
++    static uint32_t picture[MGA2_FILM_WIDTH * MGA2_FILM_HEIGHT];
++    const SrGraphicsConfig *config = sr_graphics_config_get();
++    const uint32_t bytes = target_bytes_per_pixel(target);
++    const uint32_t row_bytes = target->key.stride * bytes;
++    if (s_render_scale < 2u || !config || !config->smooth_video ||
++        target->key.stride < MGA2_FILM_WIDTH ||
++        !sr_inrange(target->key.address + row_bytes * MGA2_FILM_HEIGHT - 1u))
++        return;
++    const uint8_t *source = static_cast<const uint8_t *>(SR_HOST(target->key.address));
++    if (!mga2_film_shown(source, row_bytes)) return;
++    for (uint32_t y = 0; y < MGA2_FILM_HEIGHT; y++) {
++        const uint8_t *row = source + (size_t)y * row_bytes;
++        for (uint32_t x = 0; x < MGA2_FILM_WIDTH; x++) {
++            uint32_t pixel = bytes == 4u ? reinterpret_cast<const uint32_t *>(row)[x]
++                                         : reinterpret_cast<const uint16_t *>(row)[x];
++            picture[y * MGA2_FILM_WIDTH + x] =
++                ged3d12_framebuffer_decode_pixel(pixel, target->key.format);
++        }
++    }
++    mga2_film_enlarge(picture, s_render_scale, reinterpret_cast<uint8_t *>(destination), row_pitch);
++}
++
+ static bool upload_color(ColorTarget *target) {
+     const uint32_t physical_width = render_width();
+     const uint32_t physical_texture_height = texture_height();
+@@ -492,6 +518,7 @@ static bool upload_color(ColorTarget *target) {
+                     (y * s_render_scale + sy) * physical_width,
+                 row, (size_t)row_pitch);
+     }
++    upload_film(target, destination, row_pitch);
+ 
+     ID3D12GraphicsCommandList *command_list = ged3d12_command_list();
+     transition(command_list, target->resource, &target->state,
+diff --git a/src/rt/gpu_d3d12/shader_state.cpp b/src/rt/gpu_d3d12/shader_state.cpp
+index 6c60064..33e0d51 100644
+--- a/src/rt/gpu_d3d12/shader_state.cpp
++++ b/src/rt/gpu_d3d12/shader_state.cpp
+@@ -193,7 +193,8 @@ void ged3d12_shader_constants_build(
+         if (psp_sampler_enabled() &&
+             (!texture ||
+              !(texture->flags & GE_D3D12_TEXTURE_UPSCALED)) &&
+-            (!texture || !texture->sampler.mip_enabled)) {
++            (!texture || (!texture->sampler.mip_enabled &&
++                          !texture->sampler.smooth))) {
+             flags |= GE_D3D12_SHADER_PSP_SAMPLER;
+         }
+         if (texture &&
+diff --git a/src/rt/gpu_d3d12/texture.cpp b/src/rt/gpu_d3d12/texture.cpp
+index 2975ffc..17571f5 100644
+--- a/src/rt/gpu_d3d12/texture.cpp
++++ b/src/rt/gpu_d3d12/texture.cpp
+@@ -8,6 +8,7 @@ extern "C" {
+ #include "../perf_stats.h"
+ #include "../recomp.h"
+ #include "../texture_scaler.h"
++#include "picture_filter.h"
+ }
+ 
+ #include <atomic>
+@@ -35,6 +36,7 @@ struct DecodeJob {
+     uint32_t *pixels;            /* the entry's buffer; written by the worker */
+     uint32_t *verify;            /* live-decoded copy for the verify mode, else null */
+     uint32_t level_count;
++    uint32_t made_levels;
+     uint32_t scale;
+     uint32_t width[GE_D3D12_TEXTURE_LEVELS];
+     uint32_t height[GE_D3D12_TEXTURE_LEVELS];
+@@ -61,6 +63,7 @@ struct TextureEntry {
+     uint64_t descriptor_generation;
+     uint32_t serial;
+     uint32_t scale;
++    uint32_t made_levels;       /* smaller sizes made here, after the game's own */
+     uint32_t pixel_offset[GE_D3D12_TEXTURE_LEVELS];
+     uint32_t output_width[GE_D3D12_TEXTURE_LEVELS];
+     uint32_t output_height[GE_D3D12_TEXTURE_LEVELS];
+@@ -73,6 +76,7 @@ struct TextureEntry {
+     bool occupied;
+     bool valid;
+     bool pending;
++    bool smooth;
+ };
+ 
+ struct SamplerBinding {
+@@ -310,7 +314,8 @@ static TextureEntry *allocate_entry(uint32_t *slot) {
+  * live GE state (GE thread only); otherwise the snapshot is the only input. Both orders use
+  * the same arithmetic, which is what the verify mode asserts. */
+ static bool decode_levels(
+-    GeTexSnapshot *snapshot, uint32_t level_count, uint32_t scale,
++    GeTexSnapshot *snapshot, uint32_t level_count, uint32_t made_levels,
++    uint32_t scale,
+     const uint32_t *width, const uint32_t *height, const uint32_t *offset,
+     const uint32_t *output_width, const uint32_t *output_height,
+     uint32_t *pixels, const SrMGA2CardMod *card) {
+@@ -350,12 +355,16 @@ static bool decode_levels(
+         }
+     }
+     free(decoded);
++    for (uint32_t level = level_count; level < level_count + made_levels; level++)
++        mga2_texture_half(
++            pixels + offset[level - 1u], output_width[level - 1u],
++            output_height[level - 1u], pixels + offset[level]);
+     return true;
+ }
+ 
+ static void pool_run(DecodeJob *job) {
+     job->ok = decode_levels(
+-        job->snapshot, job->level_count, job->scale,
++        job->snapshot, job->level_count, job->made_levels, job->scale,
+         job->width, job->height, job->offset, job->output_width,
+         job->output_height, job->pixels, job->card);
+     job->done.store(true, std::memory_order_release);
+@@ -473,6 +482,17 @@ static bool decode_entry(TextureEntry *entry) {
+         entry->output_height[level] = scratch.output_height[level] = output_height;
+         pixel_count += (uint64_t)output_width * output_height;
+     }
++    for (uint32_t made = 0; made < entry->made_levels; made++) {
++        uint32_t level = entry->key.mip_count + made;
++        uint32_t half_width = entry->output_width[level - 1u] / 2u;
++        uint32_t half_height = entry->output_height[level - 1u] / 2u;
++        if (!half_width) half_width = 1u;
++        if (!half_height) half_height = 1u;
++        entry->pixel_offset[level] = scratch.offset[level] = (uint32_t)pixel_count;
++        entry->output_width[level] = scratch.output_width[level] = half_width;
++        entry->output_height[level] = scratch.output_height[level] = half_height;
++        pixel_count += (uint64_t)half_width * half_height;
++    }
+     if (!pixel_count || pixel_count > UINT32_MAX ||
+         pixel_count > SIZE_MAX / sizeof(uint32_t)) {
+         fprintf(stderr, "ged3d12: decoded texture is too large\n");
+@@ -517,6 +537,7 @@ static bool decode_entry(TextureEntry *entry) {
+             job->card = entry->card;
+             job->pixels = entry->pixels;
+             job->level_count = entry->key.mip_count;
++            job->made_levels = entry->made_levels;
+             job->scale = entry->scale;
+             memcpy(job->width, scratch.width, sizeof(job->width));
+             memcpy(job->height, scratch.height, sizeof(job->height));
+@@ -529,7 +550,7 @@ static bool decode_entry(TextureEntry *entry) {
+                     calloc(1, (size_t)bytes));
+                 if (!job->verify ||
+                     !decode_levels(
+-                        nullptr, job->level_count, job->scale, job->width,
++                        nullptr, job->level_count, job->made_levels, job->scale, job->width,
+                         job->height, job->offset, job->output_width,
+                         job->output_height, job->verify, job->card)) {
+                     job_free(job);
+@@ -546,7 +567,7 @@ static bool decode_entry(TextureEntry *entry) {
+     }
+ 
+     if (!decode_levels(
+-            nullptr, entry->key.mip_count, entry->scale,
++            nullptr, entry->key.mip_count, entry->made_levels, entry->scale,
+             scratch.width, scratch.height, scratch.offset, scratch.output_width,
+             scratch.output_height, entry->pixels, entry->card)) {
+         return fail();
+@@ -594,7 +615,7 @@ static bool create_resource(TextureEntry *entry) {
+     desc.Width = entry->key.width[0] * entry->scale;
+     desc.Height = entry->key.height[0] * entry->scale;
+     desc.DepthOrArraySize = 1;
+-    desc.MipLevels = entry->key.mip_count;
++    desc.MipLevels = (UINT16)(entry->key.mip_count + entry->made_levels);
+     desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+     desc.SampleDesc.Count = 1;
+     desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+@@ -611,7 +632,7 @@ static bool create_resource(TextureEntry *entry) {
+ static bool upload_entry(TextureEntry *entry) {
+     if (!entry->resource && !create_resource(entry)) return false;
+     ID3D12GraphicsCommandList *command_list = ged3d12_command_list();
+-    for (uint32_t level = 0; level < entry->key.mip_count; level++) {
++    for (uint32_t level = 0; level < entry->key.mip_count + entry->made_levels; level++) {
+         UINT width = entry->output_width[level];
+         UINT height = entry->output_height[level];
+         UINT row_pitch = (width * 4u + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1u) &
+@@ -727,6 +748,11 @@ static bool sampler_binding(
+     desc.ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
+     desc.MinLOD = 0.0f;
+     desc.MaxLOD = sampler->mip_enabled ? D3D12_FLOAT32_MAX : 0.0f;
++    if (sampler->smooth) {
++        desc.Filter = D3D12_FILTER_ANISOTROPIC;
++        desc.MaxAnisotropy = 16;
++        desc.MaxLOD = D3D12_FLOAT32_MAX;
++    }
+     ged3d12_device()->CreateSampler(&desc, descriptor.cpu);
+     SamplerBinding *binding = &s_samplers[s_sampler_count++];
+     binding->key = *sampler;
+@@ -828,6 +854,10 @@ bool ged3d12_texture_capture(GeD3D12TextureBinding *out) {
+     if (scale < s_texture_scale) scale = s_texture_scale;
+     if (scale > 1u)
+         out->flags |= GE_D3D12_TEXTURE_UPSCALED;
++    const SrGraphicsConfig *config = sr_graphics_config_get();
++    const bool smooth = config && config->smooth_surfaces;
++    out->sampler.smooth =
++        (uint8_t)(smooth && out->sampler.min_linear && out->sampler.mag_linear);
+ 
+     GeD3D12TextureKey key = {};
+     ged3d12_texture_key_build(state, &key);
+@@ -848,7 +878,7 @@ bool ged3d12_texture_capture(GeD3D12TextureBinding *out) {
+     for (uint32_t i = 0; i < MAX_TEXTURES; i++) {
+         TextureEntry *entry = &s_textures[i];
+         if (!entry->occupied || !entry->valid ||
+-            entry->card != card ||
++            entry->card != card || entry->smooth != smooth ||
+             entry->key_hash != key_hash ||
+             entry->quick_hash != quick_hash ||
+             memcmp(&entry->key, &key, sizeof(key)) != 0) {
+@@ -877,7 +907,7 @@ bool ged3d12_texture_capture(GeD3D12TextureBinding *out) {
+     for (uint32_t i = 0; i < MAX_TEXTURES; i++) {
+         TextureEntry *entry = &s_textures[i];
+         if (!entry->occupied || entry->key_hash != key_hash ||
+-            entry->card != card ||
++            entry->card != card || entry->smooth != smooth ||
+             entry->content_hash != content_hash ||
+             memcmp(&entry->key, &key, sizeof(key)) != 0) {
+             continue;
+@@ -899,6 +929,11 @@ bool ged3d12_texture_capture(GeD3D12TextureBinding *out) {
+     entry->key = key;
+     entry->card = card;
+     entry->scale = scale;
++    entry->smooth = smooth;
++    /* Down to the game's own size and no further, so that neighbours in one picture mix no
++     * more than they did. */
++    if (smooth && !card && key.mip_count == 1u)
++        for (uint32_t size = scale; size > 1u; size /= 2u) entry->made_levels++;
+     entry->key_hash = key_hash;
+     entry->quick_hash = quick_hash;
+     entry->content_hash = content_hash;
+@@ -983,7 +1018,7 @@ bool ged3d12_texture_bind(const GeD3D12TextureBinding *binding) {
+             srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+             srv.Shader4ComponentMapping =
+                 D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+-            srv.Texture2D.MipLevels = entry->key.mip_count;
++            srv.Texture2D.MipLevels = entry->key.mip_count + entry->made_levels;
+             ged3d12_device()->CreateShaderResourceView(
+                 entry->resource, &srv, allocated.cpu);
+ 
+diff --git a/src/rt/gpu_d3d12/texture.h b/src/rt/gpu_d3d12/texture.h
+index a0490d1..8286cac 100644
+--- a/src/rt/gpu_d3d12/texture.h
++++ b/src/rt/gpu_d3d12/texture.h
+@@ -77,7 +77,7 @@ struct GeD3D12TextureSampler {
+     uint8_t clamp_u;
+     uint8_t clamp_v;
+     int8_t lod_bias_16;
+-    uint8_t reserved;
++    uint8_t smooth;         /* a surface in 3D, sampled finely */
+ };
+ 
+ struct GeD3D12TextureBinding {
+diff --git a/src/rt/gpu_d3d12/vertex.cpp b/src/rt/gpu_d3d12/vertex.cpp
+index a43d810..d816ccb 100644
+--- a/src/rt/gpu_d3d12/vertex.cpp
++++ b/src/rt/gpu_d3d12/vertex.cpp
+@@ -190,6 +190,7 @@ static bool begin_primitive_ex(
+             "texture capture failed", s_batch_count + 1u, MAX_FRAME_BATCHES);
+         return false;
+     }
++    if (!perspective) batch->texture.sampler.smooth = 0;    /* menus and text keep every pixel */
+     sr_perf_switch(SR_PERF_STATE_CAPTURE);
+     build_pipeline_and_shader(primitive, perspective, batch);
+     sr_perf_switch(perf_previous);
+diff --git a/src/rt/graphics_config.c b/src/rt/graphics_config.c
+index 9d3bef1..c7ad316 100644
+--- a/src/rt/graphics_config.c
++++ b/src/rt/graphics_config.c
+@@ -102,6 +102,8 @@ void sr_graphics_config_defaults(SrGraphicsConfig *config) {
+     config->hide_status = 0u;
+     config->hide_dial = 0u;
+     config->hide_buttons = 0u;
++    config->smooth_surfaces = 0u;
++    config->smooth_video = 0u;
+ }
+ 
+ const char *sr_graphics_renderer_name(int renderer) {
+@@ -364,21 +366,25 @@ int sr_graphics_config_parse(
+                    text_equal(name, "hide_alert") ||
+                    text_equal(name, "hide_status") ||
+                    text_equal(name, "hide_dial") ||
+-                   text_equal(name, "hide_buttons")) {
++                   text_equal(name, "hide_buttons") ||
++                   text_equal(name, "smooth_surfaces") ||
++                   text_equal(name, "smooth_video")) {
+             int parsed = toggle_from_name(value);
+-            uint32_t *hidden =
++            uint32_t *chosen =
+                 text_equal(name, "hide_labels") ? &config->hide_labels :
+                 text_equal(name, "hide_alert") ? &config->hide_alert :
+                 text_equal(name, "hide_status") ? &config->hide_status :
+                 text_equal(name, "hide_dial") ? &config->hide_dial :
+-                &config->hide_buttons;
++                text_equal(name, "hide_buttons") ? &config->hide_buttons :
++                text_equal(name, "smooth_surfaces") ? &config->smooth_surfaces :
++                &config->smooth_video;
+             if (parsed < 0) {
+                 set_error(
+                     error, error_size, line_number,
+                     "expected off or on", value);
+                 return 0;
+             }
+-            setting = 512u << (hidden - &config->hide_labels);
++            setting = 512u << (chosen - &config->hide_labels);
+             if (seen & setting) {
+                 set_error(
+                     error, error_size, line_number,
+@@ -386,7 +392,7 @@ int sr_graphics_config_parse(
+                 return 0;
+             }
+             seen |= setting;
+-            *hidden = (uint32_t)parsed;
++            *chosen = (uint32_t)parsed;
+         } else {
+             set_error(
+                 error, error_size, line_number,
+@@ -557,7 +563,8 @@ int sr_graphics_config_save(
+         config->volume > 100u || config->fullscreen > 1u ||
+         config->hide_labels > 1u || config->hide_alert > 1u ||
+         config->hide_status > 1u || config->hide_dial > 1u ||
+-        config->hide_buttons > 1u) {
++        config->hide_buttons > 1u ||
++        config->smooth_surfaces > 1u || config->smooth_video > 1u) {
+         set_error(
+             error, error_size, 0,
+             "graphics config contains invalid values", NULL);
+@@ -580,7 +587,7 @@ int sr_graphics_config_save(
+     }
+     ok = fprintf(
+             file,
+-        "# PSP recomp graphics config v8\n"
++        "# PSP recomp graphics config v9\n"
+         "renderer = %s\n"
+         "internal_resolution = %u\n"
+         "texture_scale = %u\n"
+@@ -594,7 +601,9 @@ int sr_graphics_config_save(
+         "hide_alert = %s\n"
+         "hide_status = %s\n"
+         "hide_dial = %s\n"
+-        "hide_buttons = %s\n",
++        "hide_buttons = %s\n"
++        "smooth_surfaces = %s\n"
++        "smooth_video = %s\n",
+         renderer, config->internal_resolution,
+         config->texture_scale, config->d3d12_full_rate,
+         anti_aliasing, config->skip_startup ? "on" : "off",
+@@ -604,7 +613,9 @@ int sr_graphics_config_save(
+         config->hide_alert ? "on" : "off",
+         config->hide_status ? "on" : "off",
+         config->hide_dial ? "on" : "off",
+-        config->hide_buttons ? "on" : "off") > 0 &&
++        config->hide_buttons ? "on" : "off",
++        config->smooth_surfaces ? "on" : "off",
++        config->smooth_video ? "on" : "off") > 0 &&
+          fflush(file) == 0 &&
+          _commit(_fileno(file)) == 0;
+     if (fclose(file) != 0) ok = 0;
+diff --git a/src/rt/graphics_config.h b/src/rt/graphics_config.h
+index 3eb0115..5d28431 100644
+--- a/src/rt/graphics_config.h
++++ b/src/rt/graphics_config.h
+@@ -46,6 +46,8 @@ typedef struct SrGraphicsConfig {
+     uint32_t hide_status;       /* the panel at the top left */
+     uint32_t hide_dial;         /* the camera's, at the bottom left */
+     uint32_t hide_buttons;      /* on screen, unless the mouse is in use */
++    uint32_t smooth_surfaces;   /* finer sampling of what is drawn in 3D */
++    uint32_t smooth_video;      /* films enlarged smoothly */
+ } SrGraphicsConfig;
+ 
+ void sr_graphics_config_defaults(SrGraphicsConfig *config);
+diff --git a/src/rt/h264_mf.c b/src/rt/h264_mf.c
+index 47a6521..07a85ea 100644
+--- a/src/rt/h264_mf.c
++++ b/src/rt/h264_mf.c
+@@ -24,6 +24,9 @@
+ #include <string.h>
+ #include <stdint.h>
+ 
++#include "graphics_config.h"
++#include "picture_filter.h"
++
+ /* GUIDs defined locally (avoids depending on which GUIDs this mingw's mfuuid.a carries). */
+ static const GUID L_CLSID_CMSH264Decoder = {0x62CE7E72,0x4C71,0x4D20,{0xB1,0x5D,0x45,0x28,0x31,0xA8,0x7D,0x9D}};
+ static const GUID L_IID_IMFTransform    = {0xbf94c121,0x5b05,0x4e6f,{0x80,0x00,0xba,0x59,0x89,0x61,0x41,0x4d}};
+@@ -356,13 +359,19 @@ static int convert_frame(Dec *d, const uint8_t *src, uint32_t srcLen,
+     if (w > frameWidth) w = frameWidth;
+     if (h > 272) h = 272;
+     const uint8_t *yp = src, *uvp = src + (size_t)stride * d->outH;
++    const SrGraphicsConfig *config = sr_graphics_config_get();
++    const int smooth = config && config->smooth_video;
++    const size_t row_bytes = (size_t)frameWidth * (pixelMode == 3 ? 4 : 2);
+     for (int y = 0; y < h; y++) {
+         const uint8_t *yr = yp + (size_t)y * stride;
+         const uint8_t *uv = uvp + (size_t)(y / 2) * stride;
+         uint8_t *o8 = dst + (size_t)y * frameWidth * 4;
+         uint16_t *o16 = (uint16_t *)(dst + (size_t)y * frameWidth * 2);
+         for (int x = 0; x < w; x++) {
+-            int c = yr[x] - 16, dd = uv[x & ~1] - 128, e = uv[(x & ~1) + 1] - 128;
++            int c = yr[x] - 16, dd = uv[x & ~1], e = uv[(x & ~1) + 1];
++            if (smooth) mga2_film_colour(uvp, (size_t)stride, w, h, x, y, &dd, &e);
++            dd -= 128;
++            e -= 128;
+             int r = clamp8((298 * c + 409 * e + 128) >> 8);
+             int g = clamp8((298 * c - 100 * dd - 208 * e + 128) >> 8);
+             int b = clamp8((298 * c + 516 * dd + 128) >> 8);
+@@ -385,6 +394,7 @@ static int convert_frame(Dec *d, const uint8_t *src, uint32_t srcLen,
+             }
+         }
+     }
++    if (w == MGA2_FILM_WIDTH && h == MGA2_FILM_HEIGHT) mga2_film_note(dst, row_bytes);
+     return 1;
+ }
+ 

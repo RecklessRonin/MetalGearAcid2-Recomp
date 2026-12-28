@@ -1,0 +1,279 @@
+diff --git a/src/rt/gpu_d3d12/device.cpp b/src/rt/gpu_d3d12/device.cpp
+index 162f355..a681a45 100644
+--- a/src/rt/gpu_d3d12/device.cpp
++++ b/src/rt/gpu_d3d12/device.cpp
+@@ -1370,9 +1370,9 @@ static void poll_input(int *quit) {
+             break;
+         case SDL_EVENT_KEY_DOWN:
+             if (event.key.key == SDLK_ESCAPE && !event.key.repeat && !sr_input_typing()) *quit = 1;
+-            if (event.key.key == SDLK_F10 && !event.key.repeat)
++            if (event.key.key == SDLK_F10 && !event.key.repeat && !sr_input_typing())
+                 dump_ge_state_hotkey();
+-            if (event.key.key == SDLK_F11 && !event.key.repeat)
++            if (event.key.key == SDLK_F11 && !event.key.repeat && !sr_input_typing())
+                 toggle_fullscreen();
+             break;
+         default:
+diff --git a/src/rt/gpu_sdl3vk/sdl3vk.c b/src/rt/gpu_sdl3vk/sdl3vk.c
+index 8c28ee2..fb1dec2 100644
+--- a/src/rt/gpu_sdl3vk/sdl3vk.c
++++ b/src/rt/gpu_sdl3vk/sdl3vk.c
+@@ -399,7 +399,7 @@ static void poll_input(int *quit) {
+         case SDL_EVENT_QUIT: *quit = 1; break;
+         case SDL_EVENT_KEY_DOWN:
+             if (ev.key.key == SDLK_ESCAPE && !ev.key.repeat && !sr_input_typing()) *quit = 1;
+-            if (ev.key.key == SDLK_F11 && !ev.key.repeat)
++            if (ev.key.key == SDLK_F11 && !ev.key.repeat && !sr_input_typing())
+                 toggle_fullscreen();
+             break;
+         default: break;
+diff --git a/src/rt/gui.c b/src/rt/gui.c
+index c41d338..1fba87f 100644
+--- a/src/rt/gui.c
++++ b/src/rt/gui.c
+@@ -282,10 +282,34 @@ static void read_pad(PadState *state) {
+     s_pad_present = state->present;
+ }
+ 
++/* Characters come from Windows in the player's layout; the rest are keys. */
++static void win_typed(HWND h, UINT m, WPARAM w, LPARAM l) {
++    int again = (l & 0x40000000) != 0;
++    if (m == WM_KEYDOWN) {
++        if (w == VK_LEFT) sr_input_add_typed(SR_TYPED_LEFT);
++        if (w == VK_RIGHT) sr_input_add_typed(SR_TYPED_RIGHT);
++        if (w == VK_UP) sr_input_add_typed(SR_TYPED_UP);
++        if (w == VK_DOWN) sr_input_add_typed(SR_TYPED_DOWN);
++        if (w == VK_DELETE) sr_input_add_typed(SR_TYPED_DELETE);
++        return;
++    }
++    if (w == SR_TYPED_DELETE || (w >= ' ' && w <= '~')) sr_input_add_typed((int)w);
++    if (again) return;
++    if (w == SR_TYPED_ENTER || w == SR_TYPED_ESCAPE) sr_input_add_typed((int)w);
++    if (w != 22 || !OpenClipboard(h)) return;           /* Ctrl+V */
++    HANDLE data = GetClipboardData(CF_TEXT);
++    const char *text = data ? (const char *)GlobalLock(data) : NULL;
++    for (; text && *text; text++)
++        if (*text >= ' ' && *text <= '~') sr_input_add_typed(*text);
++    if (data) GlobalUnlock(data);
++    CloseClipboard();
++}
++
+ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
+     if (m == WM_CLOSE || m == WM_DESTROY) { PostQuitMessage(0); return 0; }
+     if (m == WM_KEYDOWN && w == VK_ESCAPE && !(l & 0x40000000) && !sr_input_typing()) { PostQuitMessage(0); return 0; }
+     if (m == WM_KEYDOWN) sr_input_note_device(SR_DEVICE_KEYBOARD, 0);
++    if (sr_input_typing() && (m == WM_KEYDOWN || m == WM_CHAR)) win_typed(h, m, w, l);
+     if (m >= WM_LBUTTONDOWN && m <= WM_XBUTTONDBLCLK)
+         sr_input_note_device(SR_DEVICE_MOUSE, 0);
+     switch (m) {
+diff --git a/src/rt/hle.c b/src/rt/hle.c
+index 92f4711..ca50bf8 100644
+--- a/src/rt/hle.c
++++ b/src/rt/hle.c
+@@ -1403,12 +1403,12 @@ static uint32_t h_GameSharingShutdown(CpuState *s) {
+     return dlg_shutdown(DLG_GAMESHARING);
+ }
+ 
+-/* ---- sceUtilityOsk: the on-screen keyboard, backed by a native input box (osk_win.c).
+- * Same PSPDialog status machine as the other utilities. When the dialog reaches RUNNING the
+- * native modal input box collects the text (the game is parked polling OskGetStatus, exactly
+- * as it would be while the real OSK overlay is up), then the result is written back into each
++/* ---- sceUtilityOsk: the on-screen keyboard. Same PSPDialog status machine as the other
++ * utilities. While it is RUNNING the port draws a keyboard over the game, which keeps drawing
++ * and asking for the status as it does on a PSP. Then the text is written back into each
+  * SceUtilityOskData field as UTF-16 and the status advances to FINISHED. */
+-int sr_osk_input(const wchar_t *desc, const wchar_t *initial, wchar_t *out, int cap);
++int mga2_text_entry(const char *prompt, const char *initial, uint32_t kinds, int limit,
++                    char *out);                 /* 0 still typing, 1 done, 2 cancelled */
+ static int s_osk_status = 0;
+ static uint32_t s_osk_param = 0;
+ /* PPSSPP keeps a "current dialog type": OskGetStatus is WRONG_TYPE only while a DIFFERENT
+@@ -1418,51 +1418,54 @@ static uint32_t s_osk_param = 0;
+ static int s_osk_current = 0;
+ static int s_osk_current_clear(void) { s_osk_current = 0; return 0; }
+ 
+-static void osk_read_utf16(uint32_t addr, wchar_t *out, int max) {
++static int s_osk_field = 0;
++
++static void osk_read_text(uint32_t addr, char *out, int max) {
+     int i = 0;
+     if (addr) for (; i < max - 1; i++) {
+         uint16_t c = MEM_R16(addr + (uint32_t)i * 2);
+         if (!c) break;
+-        out[i] = (wchar_t)c;
++        out[i] = c >= ' ' && c <= '~' ? (char)c : '?';
+     }
+     out[i] = 0;
+ }
+ 
+-static void osk_run(void) {
++/* One look at the field being typed. True once there are no more. */
++static int osk_run(void) {
+     uint32_t p = s_osk_param;
+-    if (!p) return;
++    if (!p) return 1;
+     int nf = (int)MEM_R32(p + 0x30);                       /* fieldCount */
+     uint32_t fields = MEM_R32(p + 0x34);                   /* SceUtilityOskData[] */
+-    if (nf < 1 || nf > 8 || !fields) return;
+-    for (int i = 0; i < nf; i++) {
+-        uint32_t f = fields + (uint32_t)i * 0x34;
+-        uint32_t descA = MEM_R32(f + 0x1c), inA = MEM_R32(f + 0x20);
+-        uint32_t outLen = MEM_R32(f + 0x24), outA = MEM_R32(f + 0x28);
+-        uint32_t outLimit = MEM_R32(f + 0x30);
+-        wchar_t desc[128], intext[256], out[256];
+-        osk_read_utf16(descA, desc, 128);
+-        osk_read_utf16(inA, intext, 256);
+-        int cap = outLen ? (int)outLen : 256;              /* u16 units incl. terminator */
+-        if (outLimit && (int)outLimit + 1 < cap) cap = (int)outLimit + 1;
+-        if (cap > 256) cap = 256;
+-        wcscpy(out, intext);
+-        int ok = sr_osk_input(desc, intext, out, cap);
+-        if (outA) {
+-            const wchar_t *w = ok ? out : intext;
+-            int j = 0;
+-            for (; w[j] && j < cap - 1; j++) MEM_W16(outA + (uint32_t)j * 2, (uint16_t)w[j]);
+-            MEM_W16(outA + (uint32_t)j * 2, 0);
+-        }
+-        MEM_W32(f + 0x2c, ok ? 2u : 1u);                   /* result: CHANGED / CANCELLED */
+-        if (getenv("SR_DLGLOG"))
+-            fprintf(stderr, "osk: field %d desc='%ls' in='%ls' -> %s '%ls'\n",
+-                    i, desc, intext, ok ? "ok" : "cancel", ok ? out : intext);
+-    }
++    if (nf < 1 || nf > 8 || !fields) return 1;
++    uint32_t f = fields + (uint32_t)s_osk_field * 0x34;
++    uint32_t outLen = MEM_R32(f + 0x24), outA = MEM_R32(f + 0x28);
++    uint32_t outLimit = MEM_R32(f + 0x30);
++    char desc[128], intext[256], out[256];
++    osk_read_text(MEM_R32(f + 0x1c), desc, sizeof(desc));
++    osk_read_text(MEM_R32(f + 0x20), intext, sizeof(intext));
++    int cap = outLen ? (int)outLen : 256;                  /* u16 units incl. terminator */
++    if (outLimit && (int)outLimit + 1 < cap) cap = (int)outLimit + 1;
++    if (cap > 256) cap = 256;
++    int state = mga2_text_entry(desc, intext, MEM_R32(f + 0x10), cap - 1, out);
++    if (!state) return 0;
++    if (outA) {
++        const char *w = state == 1 ? out : intext;
++        int j = 0;
++        for (; w[j] && j < cap - 1; j++) MEM_W16(outA + (uint32_t)j * 2, (uint16_t)w[j]);
++        MEM_W16(outA + (uint32_t)j * 2, 0);
++    }
++    MEM_W32(f + 0x2c, state == 1 ? 2u : 1u);               /* result: CHANGED / CANCELLED */
++    if (getenv("SR_DLGLOG"))
++        fprintf(stderr, "osk: field %d kinds=%x limit=%d -> %s\n", s_osk_field,
++                MEM_R32(f + 0x10), cap - 1, state == 1 ? "ok" : "cancel");
++    if (++s_osk_field < nf) return 0;
+     MEM_W32(p + 0x1c, 0);                                  /* common result */
++    return 1;
+ }
+ 
+ static uint32_t h_OskInitStart(CpuState *s) {
+     s_osk_param = A0;
++    s_osk_field = 0;
+     s_osk_status = 1;                                      /* INITIALIZE */
+     s_osk_current = 1;                                     /* OSK owns the dialog slot */
+     return 0;
+@@ -1475,7 +1478,7 @@ static uint32_t h_OskGetStatus(CpuState *s) {
+     if (!s_osk_current) return 0x80110005u;
+     int ret = s_osk_status;
+     if (s_osk_status == 1) s_osk_status = 2;               /* INITIALIZE -> RUNNING */
+-    else if (s_osk_status == 2) { osk_run(); s_osk_status = 3; }   /* RUNNING -> FINISHED */
++    else if (s_osk_status == 2 && osk_run()) s_osk_status = 3;     /* RUNNING -> FINISHED */
+     else if (s_osk_status == 4) { s_osk_status = 0; s_osk_param = 0; }
+     return (uint32_t)ret;
+ }
+diff --git a/src/rt/input_config.c b/src/rt/input_config.c
+index 5a8aa9f..a72e7e7 100644
+--- a/src/rt/input_config.c
++++ b/src/rt/input_config.c
+@@ -1285,7 +1285,20 @@ int sr_input_init(void) {
+ static int s_typing, s_keys_wait;
+ static ULONGLONG s_typed;
+ 
++static int s_typed_keys[64];
++static unsigned s_typed_first, s_typed_next;
++
++void sr_input_add_typed(int typed) {
++    if (!s_typing || !typed || s_typed_next - s_typed_first >= 64u) return;
++    s_typed_keys[s_typed_next++ % 64u] = typed;
++}
++
++int sr_input_typed(void) {
++    return s_typed_first == s_typed_next ? 0 : s_typed_keys[s_typed_first++ % 64u];
++}
++
+ void sr_input_set_typing(int typing) {
++    s_typed_first = s_typed_next;
+     if (s_typing && !typing) {
+         s_keys_wait = 1;
+         s_typed = GetTickCount64();
+diff --git a/src/rt/input_config.h b/src/rt/input_config.h
+index 647db3c..46f0f6a 100644
+--- a/src/rt/input_config.h
++++ b/src/rt/input_config.h
+@@ -181,6 +181,14 @@ int sr_input_init(void);
+ /* While text is being typed the keyboard presses no buttons, and Escape does not quit. */
+ void sr_input_set_typing(int typing);
+ int sr_input_typing(void);
++/* What is typed meanwhile, in the player's own keyboard layout: the window adds characters or one
++ * of these, and the screen that asked takes them out one by one, 0 when there are no more. */
++enum {
++    SR_TYPED_DELETE = 8, SR_TYPED_ENTER = 13, SR_TYPED_ESCAPE = 27,
++    SR_TYPED_LEFT = 256, SR_TYPED_RIGHT, SR_TYPED_UP, SR_TYPED_DOWN
++};
++void sr_input_add_typed(int typed);
++int sr_input_typed(void);
+ uint32_t sr_input_buttons(
+     SrInputDownFn key_down, void *key_context,
+     SrInputDownFn mouse_down, void *mouse_context,
+diff --git a/src/rt/input_sdl.h b/src/rt/input_sdl.h
+index 786ab14..5f66cf3 100644
+--- a/src/rt/input_sdl.h
++++ b/src/rt/input_sdl.h
+@@ -216,6 +216,39 @@ static inline void sr_sdl_pads_close_all(SrSdlPads *pads) {
+     memset(pads, 0, sizeof(*pads));
+ }
+ 
++/* A key while text is being typed. The text itself is worked out here and not asked of SDL, which
++ * would open the system's own keyboard on some machines. */
++static inline void sr_sdl_typed(const SDL_KeyboardEvent *key) {
++    if (!sr_input_typing()) return;
++    switch (key->key) {
++    case SDLK_BACKSPACE:
++    case SDLK_DELETE: sr_input_add_typed(SR_TYPED_DELETE); return;
++    case SDLK_LEFT: sr_input_add_typed(SR_TYPED_LEFT); return;
++    case SDLK_RIGHT: sr_input_add_typed(SR_TYPED_RIGHT); return;
++    case SDLK_UP: sr_input_add_typed(SR_TYPED_UP); return;
++    case SDLK_DOWN: sr_input_add_typed(SR_TYPED_DOWN); return;
++    case SDLK_KP_ENTER:
++    case SDLK_RETURN: if (!key->repeat) sr_input_add_typed(SR_TYPED_ENTER); return;
++    case SDLK_ESCAPE: if (!key->repeat) sr_input_add_typed(SR_TYPED_ESCAPE); return;
++    default: break;
++    }
++    if (key->mod & (SDL_KMOD_CTRL | SDL_KMOD_GUI)) {
++        if (key->key != SDLK_V || key->repeat) return;
++        char *text = SDL_GetClipboardText();
++        for (const char *c = text; c && *c; c++)
++            if (*c >= ' ' && *c <= '~') sr_input_add_typed(*c);
++        SDL_free(text);
++        return;
++    }
++    if (key->scancode >= SDL_SCANCODE_KP_1 && key->scancode <= SDL_SCANCODE_KP_0) {
++        sr_input_add_typed(key->scancode == SDL_SCANCODE_KP_0
++                               ? '0' : '1' + (int)(key->scancode - SDL_SCANCODE_KP_1));
++        return;
++    }
++    SDL_Keycode typed = SDL_GetKeyFromScancode(key->scancode, key->mod, false);
++    if (typed >= ' ' && typed <= '~') sr_input_add_typed((int)typed);
++}
++
+ /* Feed every event here: it opens and closes pads as they come and go, and notes which device
+  * the player is using. Small stick drift and mouse jitter do not count as use. */
+ static inline void sr_sdl_device_event(
+@@ -245,6 +278,7 @@ static inline void sr_sdl_device_event(
+         break;
+     case SDL_EVENT_KEY_DOWN:
+         if (focused && !event->key.repeat) sr_input_note_device(SR_DEVICE_KEYBOARD, 0);
++        if (focused) sr_sdl_typed(&event->key);
+         return;
+     case SDL_EVENT_MOUSE_BUTTON_DOWN:
+     case SDL_EVENT_MOUSE_MOTION:

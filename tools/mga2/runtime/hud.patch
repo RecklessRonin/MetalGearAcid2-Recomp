@@ -1,0 +1,91 @@
+diff --git a/src/rt/graphics_config.c b/src/rt/graphics_config.c
+index 3c3cea9..6035094 100644
+--- a/src/rt/graphics_config.c
++++ b/src/rt/graphics_config.c
+@@ -97,6 +97,8 @@ void sr_graphics_config_defaults(SrGraphicsConfig *config) {
+     config->outlines = SR_GRAPHICS_OUTLINES_ORIGINAL;
+     config->volume = 100u;
+     config->fullscreen = 0u;
++    config->hide_labels = 0u;
++    config->hide_alert = 0u;
+ }
+ 
+ const char *sr_graphics_renderer_name(int renderer) {
+@@ -355,6 +357,26 @@ int sr_graphics_config_parse(
+             }
+             seen |= setting;
+             config->fullscreen = (uint32_t)parsed;
++        } else if (text_equal(name, "hide_labels") ||
++                   text_equal(name, "hide_alert")) {
++            int parsed = toggle_from_name(value);
++            int labels = text_equal(name, "hide_labels");
++            if (parsed < 0) {
++                set_error(
++                    error, error_size, line_number,
++                    "expected off or on", value);
++                return 0;
++            }
++            setting = labels ? 512u : 1024u;
++            if (seen & setting) {
++                set_error(
++                    error, error_size, line_number,
++                    "duplicate setting", name);
++                return 0;
++            }
++            seen |= setting;
++            if (labels) config->hide_labels = (uint32_t)parsed;
++            else config->hide_alert = (uint32_t)parsed;
+         } else {
+             set_error(
+                 error, error_size, line_number,
+@@ -522,7 +544,8 @@ int sr_graphics_config_save(
+         config->texture_scale > SR_TEXTURE_SCALE_MAX ||
+         config->d3d12_full_rate > 1u ||
+         config->skip_startup > 1u ||
+-        config->volume > 100u || config->fullscreen > 1u) {
++        config->volume > 100u || config->fullscreen > 1u ||
++        config->hide_labels > 1u || config->hide_alert > 1u) {
+         set_error(
+             error, error_size, 0,
+             "graphics config contains invalid values", NULL);
+@@ -545,7 +568,7 @@ int sr_graphics_config_save(
+     }
+     ok = fprintf(
+             file,
+-        "# PSP recomp graphics config v6\n"
++        "# PSP recomp graphics config v7\n"
+         "renderer = %s\n"
+         "internal_resolution = %u\n"
+         "texture_scale = %u\n"
+@@ -554,12 +577,16 @@ int sr_graphics_config_save(
+         "skip_startup = %s\n"
+         "outlines = %s\n"
+         "volume = %u\n"
+-        "fullscreen = %s\n",
++        "fullscreen = %s\n"
++        "hide_labels = %s\n"
++        "hide_alert = %s\n",
+         renderer, config->internal_resolution,
+         config->texture_scale, config->d3d12_full_rate,
+         anti_aliasing, config->skip_startup ? "on" : "off",
+         outlines, config->volume,
+-        config->fullscreen ? "on" : "off") > 0 &&
++        config->fullscreen ? "on" : "off",
++        config->hide_labels ? "on" : "off",
++        config->hide_alert ? "on" : "off") > 0 &&
+          fflush(file) == 0 &&
+          _commit(_fileno(file)) == 0;
+     if (fclose(file) != 0) ok = 0;
+diff --git a/src/rt/graphics_config.h b/src/rt/graphics_config.h
+index e14938b..a117487 100644
+--- a/src/rt/graphics_config.h
++++ b/src/rt/graphics_config.h
+@@ -41,6 +41,8 @@ typedef struct SrGraphicsConfig {
+     int outlines;
+     uint32_t volume;            /* 0 to 100 */
+     uint32_t fullscreen;        /* start full screen */
++    uint32_t hide_labels;       /* beside the characters */
++    uint32_t hide_alert;        /* the alert meter */
+ } SrGraphicsConfig;
+ 
+ void sr_graphics_config_defaults(SrGraphicsConfig *config);

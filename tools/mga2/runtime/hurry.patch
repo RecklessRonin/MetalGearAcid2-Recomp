@@ -1,0 +1,150 @@
+diff --git a/src/rt/audio_xaudio2.cpp b/src/rt/audio_xaudio2.cpp
+index 957b2db..7aeb4cf 100644
+--- a/src/rt/audio_xaudio2.cpp
++++ b/src/rt/audio_xaudio2.cpp
+@@ -365,11 +365,18 @@ extern "C" int sr_audio_init(void) {
+ extern "C" void sr_audio_push(
+     int channel, const int16_t *stereo, int frames,
+     int volume_left, int volume_right) {
+-    if (sched_fast_forwarding()) return;
++    static int skipped;
++    if (sched_fast_forwarding()) {
++        skipped = 1;
++        return;
++    }
+     if (!sr_audio_init() || frames <= 0) return;
+     EnterCriticalSection(&s_lock);
++    const int lead = s_mixer.extra_lead;
+     sr_audio_mixer_push(
+         &s_mixer, channel, stereo, frames, volume_left, volume_right);
++    if (skipped) s_mixer.extra_lead = lead;    /* silence that was meant is not a dropout */
++    skipped = 0;
+     LeaveCriticalSection(&s_lock);
+     if (s_event) SetEvent(s_event);
+ }
+diff --git a/src/rt/gpu_d3d12/device.cpp b/src/rt/gpu_d3d12/device.cpp
+index 228e93a..dd723a3 100644
+--- a/src/rt/gpu_d3d12/device.cpp
++++ b/src/rt/gpu_d3d12/device.cpp
+@@ -1729,7 +1729,7 @@ static int device_present(uint32_t fbaddr, int format, uint32_t stride) {
+ 
+     const bool capture_requested = s_capture_path[0] != '\0';
+     const bool suppress_output =
+-        sched_fast_forwarding() && !capture_requested;
++        sched_output_suppressed() && !capture_requested;
+     bool cached_framebuffer = false;
+     if (!suppress_output) {
+         D3D12_TEXTURE_COPY_LOCATION source = {};
+diff --git a/src/rt/recomp.h b/src/rt/recomp.h
+index 6174765..bc0c890 100644
+--- a/src/rt/recomp.h
++++ b/src/rt/recomp.h
+@@ -360,6 +360,9 @@ void     sched_block_on(uint32_t obj);              /* block current thread unti
+ void     sched_wait_vblank(void);                   /* block current thread until the next delivered vblank */
+ int      sched_vbl_paced(void);
+ int      sched_fast_forwarding(void);
++/* Several times normal speed, without sound, for as long as it is asked for. */
++void     sched_hurry(int on);
++int      sched_output_suppressed(void);   /* this picture need not be shown */
+ int      sched_block_on_timeout(uint32_t obj, uint32_t usec);  /* returns 1 if timed out */
+ int      sched_wake(uint32_t obj);                  /* ready all threads blocked on obj; returns how many */
+ void     sched_run_interrupt(CpuState *s, uint32_t fn, uint32_t a0, uint32_t a1, uint32_t a2);
+diff --git a/src/rt/sched.c b/src/rt/sched.c
+index 4781967..fc67d3c 100644
+--- a/src/rt/sched.c
++++ b/src/rt/sched.c
+@@ -191,6 +191,9 @@ static uint64_t s_vtime_us = 0;
+ static int s_pace_on = -1;
+ static int s_permanent_turbo;
+ static int s_fast_forwarding;
++static int s_hurry, s_hurry_asked;
++static double s_hurry_next;
++#define HURRY_SPEED 4.0
+ static uint32_t s_fast_forward_present;
+ static LARGE_INTEGER s_qfreq;
+ static LONGLONG s_qpc0;
+@@ -248,13 +251,23 @@ static void pace_setup(void) {
+ 
+ static void pace_update_mode(void) {
+     pace_setup();
+-    if (!s_fast_forwarding ||
+-        sr_present_count() < s_fast_forward_present) {
+-        return;
+-    }
+     LARGE_INTEGER now;
+-    QueryPerformanceCounter(&now);
+-    s_fast_forwarding = 0;
++    if (s_hurry != s_hurry_asked && !s_fast_forwarding && !s_permanent_turbo) {
++        s_hurry = s_hurry_asked;
++        QueryPerformanceCounter(&now);
++        s_hurry_next = (double)now.QuadPart;
++        if (s_hurry) {
++            s_pace_on = 0;
++            return;
++        }
++    } else {
++        if (!s_fast_forwarding ||
++            sr_present_count() < s_fast_forward_present) {
++            return;
++        }
++        QueryPerformanceCounter(&now);
++        s_fast_forwarding = 0;
++    }
+     s_pace_on = 1;
+     s_qpc0 =
+         now.QuadPart -
+@@ -267,6 +280,21 @@ static void pace_update_mode(void) {
+         sr_present_count());
+ }
+ 
++void sched_hurry(int on) {
++    s_hurry_asked = on != 0;
++}
++
++int sched_output_suppressed(void) {
++    static LONGLONG shown;
++    LARGE_INTEGER now;
++    pace_update_mode();
++    if (!s_hurry) return s_fast_forwarding;
++    QueryPerformanceCounter(&now);
++    if ((double)(now.QuadPart - shown) < (double)s_qfreq.QuadPart * 0.015) return 1;
++    shown = now.QuadPart;
++    return 0;
++}
++
+ /* True when the scheduler paces vblanks to real time (the default). gui_present uses this to
+  * skip its own legacy 60 Hz sleep: two independent pacers stack and push frames past the
+  * vblank period (the second one then costs a whole extra frame). */
+@@ -279,12 +307,12 @@ int sched_fast_forwarding(void) {
+     if (s_pace_on < 0) {
+         const char *fast_forward = getenv("SR_FAST_FORWARD_PRESENT");
+         if ((!fast_forward || !fast_forward[0]) &&
+-            !configured_fast_forward_present()) {
++            !configured_fast_forward_present() && !s_hurry_asked) {
+             return 0;
+         }
+     }
+     pace_update_mode();
+-    return s_fast_forwarding;
++    return s_fast_forwarding || s_hurry;
+ }
+ 
+ static uint64_t qpc_us(void) {
+@@ -322,7 +350,16 @@ static void sleep_until_us(uint64_t target_us) {
+  * SR_NOVBPACE=1 disables (turbo / old behaviour). */
+ static void vblank_pace(void) {
+     pace_update_mode();
+-    if (!s_pace_on) { s_vtime_us += 16667; return; }   /* turbo: virtual frame per vblank */
++    if (!s_pace_on) {                       /* turbo: virtual frame per vblank */
++        s_vtime_us += 16667;
++        if (s_hurry) {
++            LARGE_INTEGER tick; QueryPerformanceCounter(&tick);
++            s_hurry_next += (double)s_qfreq.QuadPart / (59.94 * HURRY_SPEED);
++            while ((double)tick.QuadPart < s_hurry_next) QueryPerformanceCounter(&tick);
++            if ((double)tick.QuadPart > s_hurry_next) s_hurry_next = (double)tick.QuadPart;
++        }
++        return;
++    }
+     double period = (double)s_qfreq.QuadPart / 59.94;
+     LARGE_INTEGER now; QueryPerformanceCounter(&now);
+     if (s_vbl_next > (double)now.QuadPart) {

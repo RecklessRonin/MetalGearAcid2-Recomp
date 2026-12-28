@@ -36,7 +36,7 @@ set "PSP_ISO=%ISO_PATH%"
 if not defined SR_MEMSTICK set "SR_MEMSTICK=%INSTALL_DIR%memstick"
 if not exist "%SR_MEMSTICK%" mkdir "%SR_MEMSTICK%"
 if not errorlevel 1 goto :memstick_ready
-echo ERROR: Could not create the memory-stick directory:
+echo ERROR: Could not create the save folder:
 echo   %SR_MEMSTICK%
 exit /b 1
 

@@ -80,8 +80,12 @@ symbol_prefix = "mga2_stage_init"
 [[native_module]]
 file = "PSP_GAME/USRDIR/stage/rsrc_title/rsrc_title.prx"
 load_paths = [
-  "disc0:/sce_lbn0x67b10_size0xe67",
   "disc0:/sce_lbn0x649f0_size0xe67",
+  "disc0:/sce_lbn0x63960_size0xe67",
+  "disc0:/sce_lbn0x64f70_size0xe67",
+  "disc0:/sce_lbn0x67b40_size0xe67",
+  "disc0:/sce_lbn0x66c20_size0xe67",
+  "disc0:/sce_lbn0x67b10_size0xe67",
 ]
 module = "mgp_stage"
 sha1 = "9ea9d8cc73f622fe7f54029d7326c65341ff05e1"
@@ -127,6 +131,446 @@ module = "mgp_stage"
 sha1 = "231bd5573c63874ea2bb23dd3f9f9955238b5c4f"
 base = 0x09a0b500
 symbol_prefix = "mga2_stage_a0001"
+
+[[native_module]]
+file = "PSP_GAME/USRDIR/stage/a0000/a0000.prx"
+load_paths = ["disc0:/sce_lbn0x677c0_size0x18952"]
+module = "mgp_stage"
+sha1 = "cec2168d3c0a1c8022340bd9a40d013b1e0b2eeb"
+base = 0x09a0b500
+symbol_prefix = "mga2_stage_a0000"
+
+[[native_module]]
+file = "PSP_GAME/USRDIR/stage/a0000b/a0000b.prx"
+load_paths = ["disc0:/sce_lbn0x631c0_size0x1ae05"]
+module = "mgp_stage"
+sha1 = "42eaf7a87b611d0889c0ba09924f9d63b1d71862"
+base = 0x09a0b500
+symbol_prefix = "mga2_stage_a0000b"
+
+[[native_module]]
+file = "PSP_GAME/USRDIR/stage/a0001b/a0001b.prx"
+load_paths = ["disc0:/sce_lbn0x63c40_size0x14cf2"]
+module = "mgp_stage"
+sha1 = "b282f6cbd8c7aad8b77ea131cb76aab79d39baf3"
+base = 0x09a0b500
+symbol_prefix = "mga2_stage_a0001b"
+
+[[native_module]]
+file = "PSP_GAME/USRDIR/stage/a0002/a0002.prx"
+load_paths = ["disc0:/sce_lbn0x65b00_size0x147e5"]
+module = "mgp_stage"
+sha1 = "c7705dc857ccb964f43ec769d1edd0fce9a2bf08"
+base = 0x09a0b500
+symbol_prefix = "mga2_stage_a0002"
+
+[[native_module]]
+file = "PSP_GAME/USRDIR/stage/a0002b/a0002b.prx"
+load_paths = ["disc0:/sce_lbn0x6a360_size0x146d9"]
+module = "mgp_stage"
+sha1 = "11c00c0ba20ea21aff99ab05c51b890c7502a5b3"
+base = 0x09a0b500
+symbol_prefix = "mga2_stage_a0002b"
+
+[[native_module]]
+file = "PSP_GAME/USRDIR/stage/arena_save/arena_save.prx"
+load_paths = ["disc0:/sce_lbn0x64630_size0x6e85"]
+module = "mgp_stage"
+sha1 = "aadd86d6798ee86c2662d4ce53c8ef883f2c54b3"
+base = 0x09a0b500
+symbol_prefix = "mga2_stage_arena_save"
+
+[[native_module]]
+file = "PSP_GAME/USRDIR/stage/endroll/endroll.prx"
+load_paths = ["disc0:/sce_lbn0x62c20_size0x8190"]
+module = "mgp_stage"
+sha1 = "d40f62ae6dac8bfc5926d4fe16fe477cf2892435"
+base = 0x09a0b500
+symbol_prefix = "mga2_stage_endroll"
+
+[[native_module]]
+file = "PSP_GAME/USRDIR/stage/lastsave/lastsave.prx"
+load_paths = ["disc0:/sce_lbn0x68670_size0x72b0"]
+module = "mgp_stage"
+sha1 = "0343876fd567800a187dcfe89dbb5ee084090851"
+base = 0x09a0b500
+symbol_prefix = "mga2_stage_lastsave"
+
+[[native_module]]
+file = "PSP_GAME/USRDIR/stage/st0100/st0100.prx"
+load_paths = ["disc0:/sce_lbn0x65080_size0x1cfe1"]
+module = "mgp_stage"
+sha1 = "7ab74027b90a1c282b762473ed31e49d8ae57f02"
+base = 0x09a0b500
+symbol_prefix = "mga2_stage_st0100"
+
+[[native_module]]
+file = "PSP_GAME/USRDIR/stage/st0100tr/st0100tr.prx"
+load_paths = ["disc0:/sce_lbn0x680b0_size0x1a485"]
+module = "mgp_stage"
+sha1 = "81f75cf4bad5d4005a4a1fd0b6ebe6f4b87c4ac1"
+base = 0x09a0b500
+symbol_prefix = "mga2_stage_st0100tr"
+
+[[native_module]]
+file = "PSP_GAME/USRDIR/stage/st0200/st0200.prx"
+load_paths = ["disc0:/sce_lbn0x64ba0_size0x1e5ea"]
+module = "mgp_stage"
+sha1 = "f38a421c633259a15af0950b42d67c6a4a424dd9"
+base = 0x09a0b500
+symbol_prefix = "mga2_stage_st0200"
+
+[[native_module]]
+file = "PSP_GAME/USRDIR/stage/st0300/st0300.prx"
+load_paths = ["disc0:/sce_lbn0x64d30_size0x1f603"]
+module = "mgp_stage"
+sha1 = "28b1e44e22093000238fba706fc0b9e5a94dd829"
+base = 0x09a0b500
+symbol_prefix = "mga2_stage_st0300"
+
+[[native_module]]
+file = "PSP_GAME/USRDIR/stage/st0301/st0301.prx"
+load_paths = ["disc0:/sce_lbn0x66c30_size0x19ced"]
+module = "mgp_stage"
+sha1 = "0cd73c99dee6700c13783a952d491efd10785e53"
+base = 0x09a0b500
+symbol_prefix = "mga2_stage_st0301"
+
+[[native_module]]
+file = "PSP_GAME/USRDIR/stage/st0400/st0400.prx"
+load_paths = ["disc0:/sce_lbn0x66df0_size0x258f2"]
+module = "mgp_stage"
+sha1 = "e5cede5739ba5a8191bd802fad211bf80214fbb7"
+base = 0x09a0b500
+symbol_prefix = "mga2_stage_st0400"
+
+[[native_module]]
+file = "PSP_GAME/USRDIR/stage/st0401/st0401.prx"
+load_paths = ["disc0:/sce_lbn0x66620_size0x29603"]
+module = "mgp_stage"
+sha1 = "dcfb505b00cd867885254be456daa11380c533b9"
+base = 0x09a0b500
+symbol_prefix = "mga2_stage_st0401"
+
+[[native_module]]
+file = "PSP_GAME/USRDIR/stage/st0401_robo/st0401_robo.prx"
+load_paths = ["disc0:/sce_lbn0x663a0_size0x18bc7"]
+module = "mgp_stage"
+sha1 = "fb7ea67401c9f873177df77e6083dab5254c1ddf"
+base = 0x09a0b500
+symbol_prefix = "mga2_stage_st0401_robo"
+
+[[native_module]]
+file = "PSP_GAME/USRDIR/stage/st0401tr/st0401tr.prx"
+load_paths = ["disc0:/sce_lbn0x63790_size0x20b42"]
+module = "mgp_stage"
+sha1 = "5cd00fcd932d6384abe2247761d758157b8bf4a5"
+base = 0x09a0b500
+symbol_prefix = "mga2_stage_st0401tr"
+
+[[native_module]]
+file = "PSP_GAME/USRDIR/stage/st0402/st0402.prx"
+load_paths = ["disc0:/sce_lbn0x63000_size0x2cabf"]
+module = "mgp_stage"
+sha1 = "f1b35d4b3c44d230eb263e1b775d953d7a90f5a4"
+base = 0x09a0b500
+symbol_prefix = "mga2_stage_st0402"
+
+[[native_module]]
+file = "PSP_GAME/USRDIR/stage/st0402_takiyama/st0402_takiyama.prx"
+load_paths = ["disc0:/sce_lbn0x661d0_size0x11b68"]
+module = "mgp_stage"
+sha1 = "e55a8a42ecc89811a26726e7e58c097fb48547eb"
+base = 0x09a0b500
+symbol_prefix = "mga2_stage_st0402_takiyama"
+
+[[native_module]]
+file = "PSP_GAME/USRDIR/stage/st0500/st0500.prx"
+load_paths = ["disc0:/sce_lbn0x68450_size0x25173"]
+module = "mgp_stage"
+sha1 = "88d13b64fe9ac3e7d22c8c756c3bca1a42eb64b2"
+base = 0x09a0b500
+symbol_prefix = "mga2_stage_st0500"
+
+[[native_module]]
+file = "PSP_GAME/USRDIR/stage/st0501/st0501.prx"
+load_paths = ["disc0:/sce_lbn0x6a9b0_size0x1fa51"]
+module = "mgp_stage"
+sha1 = "4146534f341bc60e8c7dbd02ca6c3ff50ebd9ebf"
+base = 0x09a0b500
+symbol_prefix = "mga2_stage_st0501"
+
+[[native_module]]
+file = "PSP_GAME/USRDIR/stage/st0502/st0502.prx"
+load_paths = ["disc0:/sce_lbn0x6b9f0_size0x2befb"]
+module = "mgp_stage"
+sha1 = "6a8381f49ff46dc92c53f114dfeb06fb88650c92"
+base = 0x09a0b500
+symbol_prefix = "mga2_stage_st0502"
+
+[[native_module]]
+file = "PSP_GAME/USRDIR/stage/st0502tr/st0502tr.prx"
+load_paths = ["disc0:/sce_lbn0x64fc0_size0x1a42d"]
+module = "mgp_stage"
+sha1 = "d2193b09d9bcd2dec95c012abfa1aa3c166ea20c"
+base = 0x09a0b500
+symbol_prefix = "mga2_stage_st0502tr"
+
+[[native_module]]
+file = "PSP_GAME/USRDIR/stage/st0600/st0600.prx"
+load_paths = ["disc0:/sce_lbn0x6b720_size0x1e075"]
+module = "mgp_stage"
+sha1 = "feb3e3308b9296d2473134a22eb5662cd12a2b9f"
+base = 0x09a0b500
+symbol_prefix = "mga2_stage_st0600"
+
+[[native_module]]
+file = "PSP_GAME/USRDIR/stage/st0600tr/st0600tr.prx"
+load_paths = ["disc0:/sce_lbn0x66bb0_size0x1908d"]
+module = "mgp_stage"
+sha1 = "29f3017433c52011247e56b38b8c4d6fc99d2cda"
+base = 0x09a0b500
+symbol_prefix = "mga2_stage_st0600tr"
+
+[[native_module]]
+file = "PSP_GAME/USRDIR/stage/st0700/st0700.prx"
+load_paths = ["disc0:/sce_lbn0x65b30_size0x218b5"]
+module = "mgp_stage"
+sha1 = "cddbbd3e6ea2a8e0ddc468bc2366b6120f7e6434"
+base = 0x09a0b500
+symbol_prefix = "mga2_stage_st0700"
+
+[[native_module]]
+file = "PSP_GAME/USRDIR/stage/st0700_demo/st0700_demo.prx"
+load_paths = ["disc0:/sce_lbn0x67400_size0x22c60"]
+module = "mgp_stage"
+sha1 = "1c74c8d05e76e9a4e2fc9cf404a7a48bb2942590"
+base = 0x09a0b500
+symbol_prefix = "mga2_stage_st0700_demo"
+
+[[native_module]]
+file = "PSP_GAME/USRDIR/stage/st0700tr/st0700tr.prx"
+load_paths = ["disc0:/sce_lbn0x69400_size0x1976d"]
+module = "mgp_stage"
+sha1 = "51af6ce2de8a2ab58046baa91e4b11e5d6aaf0b1"
+base = 0x09a0b500
+symbol_prefix = "mga2_stage_st0700tr"
+
+[[native_module]]
+file = "PSP_GAME/USRDIR/stage/st0800/st0800.prx"
+load_paths = ["disc0:/sce_lbn0x61da0_size0x1b9be"]
+module = "mgp_stage"
+sha1 = "5c4a7b7f8e8a00d6ca0a602432cf79337d1a3863"
+base = 0x09a0b500
+symbol_prefix = "mga2_stage_st0800"
+
+[[native_module]]
+file = "PSP_GAME/USRDIR/stage/st0800demo/st0800demo.prx"
+load_paths = ["disc0:/sce_lbn0x62900_size0x9828"]
+module = "mgp_stage"
+sha1 = "47b17eaabefa49d78d129a88a5233d95e89403f5"
+base = 0x09a0b500
+symbol_prefix = "mga2_stage_st0800demo"
+
+[[native_module]]
+file = "PSP_GAME/USRDIR/stage/st0800tr/st0800tr.prx"
+load_paths = ["disc0:/sce_lbn0x68a00_size0x181a4"]
+module = "mgp_stage"
+sha1 = "3adf2ccf75f6f9066b903124de9167ba2e8522c8"
+base = 0x09a0b500
+symbol_prefix = "mga2_stage_st0800tr"
+
+[[native_module]]
+file = "PSP_GAME/USRDIR/stage/st0801/st0801.prx"
+load_paths = ["disc0:/sce_lbn0x671f0_size0x2632c"]
+module = "mgp_stage"
+sha1 = "5b456bf8bb92773085e46bd424d6c196d7e21ec1"
+base = 0x09a0b500
+symbol_prefix = "mga2_stage_st0801"
+
+[[native_module]]
+file = "PSP_GAME/USRDIR/stage/st0801demo/st0801demo.prx"
+load_paths = ["disc0:/sce_lbn0x62da0_size0xad7e"]
+module = "mgp_stage"
+sha1 = "98fbabab1a71a988e1d2357e596de1b12849b6b4"
+base = 0x09a0b500
+symbol_prefix = "mga2_stage_st0801demo"
+
+[[native_module]]
+file = "PSP_GAME/USRDIR/stage/st0900/st0900.prx"
+load_paths = ["disc0:/sce_lbn0x652e0_size0x21cad"]
+module = "mgp_stage"
+sha1 = "a00ef9d9af6c5f75039e48f33a92e498c12b9ba6"
+base = 0x09a0b500
+symbol_prefix = "mga2_stage_st0900"
+
+[[native_module]]
+file = "PSP_GAME/USRDIR/stage/st0901/st0901.prx"
+load_paths = ["disc0:/sce_lbn0x61fa0_size0x273f7"]
+module = "mgp_stage"
+sha1 = "96a7d0127ae487a1f8cc40de24ba6d4ee4db5618"
+base = 0x09a0b500
+symbol_prefix = "mga2_stage_st0901"
+
+[[native_module]]
+file = "PSP_GAME/USRDIR/stage/st0902/st0902.prx"
+load_paths = ["disc0:/sce_lbn0x6aba0_size0x34ef6"]
+module = "mgp_stage"
+sha1 = "12a847cd3ee67eb4241e026ecad978d015eec5c0"
+base = 0x09a0b500
+symbol_prefix = "mga2_stage_st0902"
+
+[[native_module]]
+file = "PSP_GAME/USRDIR/stage/st0902_end/st0902_end.prx"
+load_paths = ["disc0:/sce_lbn0x697e0_size0xad26"]
+module = "mgp_stage"
+sha1 = "d9d6d89f89f2018a1825f27b41950b1d6ce2b414"
+base = 0x09a0b500
+symbol_prefix = "mga2_stage_st0902_end"
+
+[[native_module]]
+file = "PSP_GAME/USRDIR/stage/st0902tr/st0902tr.prx"
+load_paths = ["disc0:/sce_lbn0x64290_size0x1bc0c"]
+module = "mgp_stage"
+sha1 = "4d47c0e70ce2563c4502f52dfd77f1cab5aac851"
+base = 0x09a0b500
+symbol_prefix = "mga2_stage_st0902tr"
+
+[[native_module]]
+file = "PSP_GAME/USRDIR/stage/st0903/st0903.prx"
+load_paths = ["disc0:/sce_lbn0x6a240_size0x29f23"]
+module = "mgp_stage"
+sha1 = "7af024abaeb156204740a9652632ae0ef9bfa19b"
+base = 0x09a0b500
+symbol_prefix = "mga2_stage_st0903"
+
+[[native_module]]
+file = "PSP_GAME/USRDIR/stage/st1000/st1000.prx"
+load_paths = ["disc0:/sce_lbn0x68f00_size0x25060"]
+module = "mgp_stage"
+sha1 = "0da1ad6580848ff0ceba50ea4b15e9a152af6ca1"
+base = 0x09a0b500
+symbol_prefix = "mga2_stage_st1000"
+
+[[native_module]]
+file = "PSP_GAME/USRDIR/stage/st1000tr/st1000tr.prx"
+load_paths = ["disc0:/sce_lbn0x691f0_size0x1e6ba"]
+module = "mgp_stage"
+sha1 = "e39317cbb893c92bc7cbd562521daf171d92ff6f"
+base = 0x09a0b500
+symbol_prefix = "mga2_stage_st1000tr"
+
+[[native_module]]
+file = "PSP_GAME/USRDIR/stage/st1100/st1100.prx"
+load_paths = ["disc0:/sce_lbn0x69e10_size0x26fa5"]
+module = "mgp_stage"
+sha1 = "4a7bdd7f0f4fab2e5019d000576e6bccc72a51f4"
+base = 0x09a0b500
+symbol_prefix = "mga2_stage_st1100"
+
+[[native_module]]
+file = "PSP_GAME/USRDIR/stage/st1100tr/st1100tr.prx"
+load_paths = ["disc0:/sce_lbn0x6a6e0_size0x1f3f3"]
+module = "mgp_stage"
+sha1 = "4f20cb7173335af4daca984dc56e4bbb6a7a826d"
+base = 0x09a0b500
+symbol_prefix = "mga2_stage_st1100tr"
+
+[[native_module]]
+file = "PSP_GAME/USRDIR/stage/st1101/st1101.prx"
+load_paths = ["disc0:/sce_lbn0x65700_size0x205c8"]
+module = "mgp_stage"
+sha1 = "ea8e6661657491a65f26b1d357fb15726cdc2d61"
+base = 0x09a0b500
+symbol_prefix = "mga2_stage_st1101"
+
+[[native_module]]
+file = "PSP_GAME/USRDIR/stage/st1102/st1102.prx"
+load_paths = ["disc0:/sce_lbn0x68bf0_size0x2e077"]
+module = "mgp_stage"
+sha1 = "5e05bfe3697734e7f77202f005e13a745bbc7909"
+base = 0x09a0b500
+symbol_prefix = "mga2_stage_st1102"
+
+[[native_module]]
+file = "PSP_GAME/USRDIR/stage/st1103/st1103.prx"
+load_paths = ["disc0:/sce_lbn0x64360_size0x40e8d"]
+module = "mgp_stage"
+sha1 = "51fd6c452e8844e98e4031cb2be0895507b43dc2"
+base = 0x09a0b500
+symbol_prefix = "mga2_stage_st1103"
+
+[[native_module]]
+file = "PSP_GAME/USRDIR/stage/st1103_demo/st1103_demo.prx"
+load_paths = ["disc0:/sce_lbn0x64060_size0x26526"]
+module = "mgp_stage"
+sha1 = "9ec1222d087ad32d9a39ded6b1602bc3a26e6c46"
+base = 0x09a0b500
+symbol_prefix = "mga2_stage_st1103_demo"
+
+[[native_module]]
+file = "PSP_GAME/USRDIR/stage/st1103_demo2/st1103_demo2.prx"
+load_paths = ["disc0:/sce_lbn0x69990_size0x244f0"]
+module = "mgp_stage"
+sha1 = "31cf7dd0f445aabce90be48d726a367e91618a3a"
+base = 0x09a0b500
+symbol_prefix = "mga2_stage_st1103_demo2"
+
+[[native_module]]
+file = "PSP_GAME/USRDIR/stage/st1104/st1104.prx"
+load_paths = ["disc0:/sce_lbn0x68760_size0x16977"]
+module = "mgp_stage"
+sha1 = "a9265545cf2becf55237bbaccca97c03b5f809f0"
+base = 0x09a0b500
+symbol_prefix = "mga2_stage_st1104"
+
+[[native_module]]
+file = "PSP_GAME/USRDIR/stage/st1200/st1200.prx"
+load_paths = ["disc0:/sce_lbn0x67240_size0x1a5c3"]
+module = "mgp_stage"
+sha1 = "ede7eda6d96b4685f376dd43e7c178cb91a89106"
+base = 0x09a0b500
+symbol_prefix = "mga2_stage_st1200"
+
+[[native_module]]
+file = "PSP_GAME/USRDIR/stage/st1201/st1201.prx"
+load_paths = ["disc0:/sce_lbn0x63740_size0x20044"]
+module = "mgp_stage"
+sha1 = "6cf055cb1706a9aaee395df46a7c5c60027463d3"
+base = 0x09a0b500
+symbol_prefix = "mga2_stage_st1201"
+
+[[native_module]]
+file = "PSP_GAME/USRDIR/stage/st12_demo/st12_demo.prx"
+load_paths = ["disc0:/sce_lbn0x64640_size0x12423"]
+module = "mgp_stage"
+sha1 = "d9ca14ddc6cad348ea0117e33320e96709d52d37"
+base = 0x09a0b500
+symbol_prefix = "mga2_stage_st12_demo"
+
+[[native_module]]
+file = "PSP_GAME/USRDIR/stage/suspsave/suspsave.prx"
+load_paths = ["disc0:/sce_lbn0x6a2a0_size0x7375"]
+module = "mgp_stage"
+sha1 = "e71f3c04101d1bf9ce73b5f9891186c6949a90b1"
+base = 0x09a0b500
+symbol_prefix = "mga2_stage_suspsave"
+
+[[native_module]]
+file = "PSP_GAME/USRDIR/stage/tu0001/tu0001.prx"
+load_paths = ["disc0:/sce_lbn0x63190_size0x166d9"]
+module = "mgp_stage"
+sha1 = "8b4571cc1fff62f8efedf94d0a298b2371f80f63"
+base = 0x09a0b500
+symbol_prefix = "mga2_stage_tu0001"
+
+[[native_module]]
+file = "PSP_GAME/USRDIR/stage/tu0002/tu0002.prx"
+load_paths = ["disc0:/sce_lbn0x64a30_size0x166b1"]
+module = "mgp_stage"
+sha1 = "95e3ab7b23f5549812c026301a72f57509f51e67"
+base = 0x09a0b500
+symbol_prefix = "mga2_stage_tu0002"
 
 [[hle_module]]
 file = "PSP_GAME/USRDIR/modules/videocodec.prx"

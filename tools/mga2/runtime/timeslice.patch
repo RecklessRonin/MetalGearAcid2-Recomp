@@ -1,0 +1,26 @@
+diff --git a/src/rt/sched.c b/src/rt/sched.c
+index fc67d3c..f22d099 100644
+--- a/src/rt/sched.c
++++ b/src/rt/sched.c
+@@ -37,7 +37,20 @@
+ int     sr_sched_on = 0;
+ int32_t sr_timeslice = 0;
+ 
+-#define TIMESLICE 20000          /* yields per thread run before preemption */
++#define DEFAULT_TIMESLICE 20000  /* yields per thread run before preemption */
++#define TIMESLICE timeslice()
++
++/* SR_TIMESLICE changes it. Interpreted code never yields, so comparing it with native code
++ * needs a slice that does not run out. */
++static int32_t timeslice(void) {
++    static int32_t yields;
++    if (!yields) {
++        const char *text = getenv("SR_TIMESLICE");
++        long asked = text ? strtol(text, NULL, 10) : 0;
++        yields = asked > 0 && asked <= 0x40000000L ? (int32_t)asked : DEFAULT_TIMESLICE;
++    }
++    return yields;
++}
+ #define MAXTHREADS 128
+ 
+ enum { TH_DORMANT = 0, TH_READY, TH_RUNNING, TH_WAIT_DELAY, TH_WAIT_OBJ };

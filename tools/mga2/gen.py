@@ -2,6 +2,7 @@
 """Analyze and generate cached native C for Metal Gear Acid 2's main PRX."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import filecmp
 import json
 import os
@@ -13,6 +14,8 @@ import tempfile
 import tomllib
 
 from iso9660 import sha1_file
+from share_code import share
+from stage_link import link_stage
 from toolkit_identity import IDENTITY_FILE, identify_toolkit
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -31,6 +34,12 @@ def parse_args(argv):
         "--out",
         type=Path,
         default=ROOT / "build" / "mga2" / "gen",
+    )
+    parser.add_argument(
+        "--disc",
+        type=Path,
+        default=ROOT / "build" / "mga2" / "disc",
+        help="folder written by extract.py",
     )
     parser.add_argument(
         "--allow-unsupported-toolkit",
@@ -104,8 +113,11 @@ def generate_prx(
     env,
     expected_sha1,
     image_name=None,
+    linked=None,
 ):
     verify_prx(prx, expected_sha1)
+    if linked is not None:
+        prx = linked
 
     out_dir.mkdir(parents=True, exist_ok=True)
     symbol_prefix = module.get("symbol_prefix")
@@ -234,6 +246,21 @@ def generate_prx(
     return 0
 
 
+def link_stage_module(prx, main_prx, main_base, directory):
+    """Write the stage module as the game links it."""
+    table = prx.with_suffix(".rlc")
+    if not table.is_file():
+        raise ValueError(f"missing {table}; rerun tools\\mga2\\extract.py")
+    linked = directory / prx.name
+    directory.mkdir(parents=True, exist_ok=True)
+    linked.write_bytes(
+        link_stage(
+            prx.read_bytes(), table.read_bytes(), main_prx.read_bytes(), main_base
+        )
+    )
+    return linked
+
+
 def collect_sources(staging, modules):
     sources = []
     for relative_dir, stem in modules:
@@ -295,7 +322,7 @@ def generate(args):
             file=sys.stderr,
         )
     env = prepare_environment()
-    disc_dir = ROOT / "build" / "mga2" / "disc"
+    disc_dir = args.disc
     main_module = config["module"]
     main_hash = config["disc"]["files"][main_module["file"]]
     native_modules = config.get("native_module", [])
@@ -328,23 +355,48 @@ def generate(args):
         if result:
             return result
         generated_modules = [(Path(), "mga2")]
-        for module in native_modules:
+
+        def generate_module(module):
             symbol_prefix = module["symbol_prefix"]
             print(f"generating native module {symbol_prefix} ({module['file']})")
-            relative_dir = Path("modules") / symbol_prefix
-            result = generate_prx(
+            prx = disc_dir / Path(module["file"])
+            linked = None
+            if "stage" in Path(module["file"]).parts:
+                linked = link_stage_module(
+                    prx,
+                    disc_dir / Path(main_module["file"]),
+                    main_module["base"],
+                    Path(temporary) / "linked" / symbol_prefix,
+                )
+            return generate_prx(
                 tools=tools,
                 codegen=codegen,
-                prx=disc_dir / Path(module["file"]),
+                prx=prx,
                 module=module,
-                out_dir=staging / relative_dir,
+                out_dir=staging / "modules" / symbol_prefix,
                 stem=symbol_prefix,
                 env=env,
                 expected_sha1=module["sha1"],
+                linked=linked,
             )
-            if result:
-                return result
-            generated_modules.append((relative_dir, symbol_prefix))
+
+        workers = max(1, (os.cpu_count() or 2) // 2)
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            results = list(pool.map(generate_module, native_modules))
+        if any(results):
+            return next(filter(None, results))
+        generated_modules.extend(
+            (Path("modules") / module["symbol_prefix"], module["symbol_prefix"])
+            for module in native_modules
+        )
+        stages = [
+            module["symbol_prefix"] for module in native_modules
+            if "stage" in Path(module["file"]).parts
+        ]
+        if stages:
+            print(f"merging the code that {len(stages)} stage modules share")
+            shared = share(staging / "modules", stages, temporary, workers)
+            generated_modules.append((Path("modules") / shared, shared))
         sources = collect_sources(staging, generated_modules)
         if identify_toolkit(
             args.toolkit,

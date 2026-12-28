@@ -1,0 +1,474 @@
+diff --git a/src/rt/gpu_d3d12/device.cpp b/src/rt/gpu_d3d12/device.cpp
+index fc7000f..fd6e5a9 100644
+--- a/src/rt/gpu_d3d12/device.cpp
++++ b/src/rt/gpu_d3d12/device.cpp
+@@ -1358,9 +1358,12 @@ static void toggle_fullscreen(void) {
+     }
+ }
+ 
++static SrMouseInput s_mouse;
++
+ static void poll_input(int *quit) {
+     SDL_Event event;
+     while (SDL_PollEvent(&event)) {
++        sr_input_sdl_mouse_event(&s_mouse, s_window, &event);
+         switch (event.type) {
+         case SDL_EVENT_QUIT:
+             *quit = 1;
+@@ -1387,11 +1390,11 @@ static void poll_input(int *quit) {
+     }
+ 
+     const bool *keys = SDL_GetKeyboardState(nullptr);
+-    Uint32 mouse = SDL_GetMouseState(nullptr, nullptr);
++    sr_mouse_poll(&s_mouse);
+     s_pad_present = s_pad != nullptr;
+     s_buttons = sr_input_buttons(
+         sr_input_sdl_key_down, (void *)keys,
+-        sr_input_sdl_mouse_down, &mouse,
++        sr_mouse_down, &s_mouse,
+         s_pad ? sr_input_sdl_pad_down : nullptr, s_pad);
+     int key_x = 0;
+     int key_y = 0;
+diff --git a/src/rt/gpu_sdl3vk/sdl3vk.c b/src/rt/gpu_sdl3vk/sdl3vk.c
+index 4591861..8675f3d 100644
+--- a/src/rt/gpu_sdl3vk/sdl3vk.c
++++ b/src/rt/gpu_sdl3vk/sdl3vk.c
+@@ -391,9 +391,12 @@ static void toggle_fullscreen(void) {
+     }
+ }
+ 
++static SrMouseInput s_mouse;
++
+ static void poll_input(int *quit) {
+     SDL_Event ev;
+     while (SDL_PollEvent(&ev)) {
++        sr_input_sdl_mouse_event(&s_mouse, s_win, &ev);
+         switch (ev.type) {
+         case SDL_EVENT_QUIT: *quit = 1; break;
+         case SDL_EVENT_KEY_DOWN:
+@@ -414,11 +417,11 @@ static void poll_input(int *quit) {
+     }
+ 
+     const bool *k = SDL_GetKeyboardState(NULL);
+-    Uint32 mouse = SDL_GetMouseState(NULL, NULL);
++    sr_mouse_poll(&s_mouse);
+     s_pad_present = s_pad != NULL;
+     s_buttons = sr_input_buttons(
+         sr_input_sdl_key_down, (void *)k,
+-        sr_input_sdl_mouse_down, &mouse,
++        sr_mouse_down, &s_mouse,
+         s_pad ? sr_input_sdl_pad_down : NULL, s_pad);
+     int key_x = 0, key_y = 0;
+     sr_input_keyboard_axis(
+diff --git a/src/rt/gui.c b/src/rt/gui.c
+index 3d1073d..a541db3 100644
+--- a/src/rt/gui.c
++++ b/src/rt/gui.c
+@@ -7,6 +7,7 @@
+ #include "graphics_config.h"
+ #include "graphics_settings.h"
+ #include "input_config.h"
++#include "mouse_input.h"
+ #include "input_settings.h"
+ #include "fps_counter.h"
+ #ifdef SR_SDL3VK
+@@ -110,18 +111,20 @@ static int win_key_down(void *context, int key) {
+     return vk && (GetAsyncKeyState(vk) & 0x8000) != 0;
+ }
+ 
+-static int win_mouse_down(void *context, int button) {
+-    (void)context;
+-    int vk = 0;
+-    switch (button) {
+-    case SR_MOUSE_LEFT: vk = VK_LBUTTON; break;
+-    case SR_MOUSE_RIGHT: vk = VK_RBUTTON; break;
+-    case SR_MOUSE_MIDDLE: vk = VK_MBUTTON; break;
+-    case SR_MOUSE_X1: vk = VK_XBUTTON1; break;
+-    case SR_MOUSE_X2: vk = VK_XBUTTON2; break;
+-    default: return 0;
+-    }
+-    return (GetAsyncKeyState(vk) & 0x8000) != 0;
++static SrMouseInput s_mouse;
++
++static void win_mouse_event(HWND window, UINT message, WPARAM w) {
++    static const int buttons[] = {
++        SR_MOUSE_LEFT, SR_MOUSE_RIGHT, SR_MOUSE_MIDDLE, SR_MOUSE_X1};
++    int button = buttons[(message - WM_LBUTTONDOWN) / 3];
++    int down = (message - WM_LBUTTONDOWN) % 3 != 1;   /* down, up, double-click */
++    if (button == SR_MOUSE_X1 && HIWORD(w) == XBUTTON2) button = SR_MOUSE_X2;
++    sr_mouse_button(&s_mouse, button, down);
++    if (down)
++        SetCapture(window);                 /* see the release even outside the window */
++    else if (!(LOWORD(w) & (MK_LBUTTON | MK_RBUTTON | MK_MBUTTON |
++                            MK_XBUTTON1 | MK_XBUTTON2)))
++        ReleaseCapture();
+ }
+ 
+ /* ---- Gamepad support (XInput + DirectInput) ---------------------------------------------------
+@@ -286,6 +289,29 @@ static void read_pad(PadState *state) {
+ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
+     if (m == WM_CLOSE || m == WM_DESTROY) { PostQuitMessage(0); return 0; }
+     if (m == WM_KEYDOWN && w == VK_ESCAPE) { PostQuitMessage(0); return 0; }
++    switch (m) {
++    case WM_MOUSEACTIVATE:                  /* the click that focuses the window is not input */
++        if (LOWORD(l) == HTCLIENT) return MA_ACTIVATEANDEAT;
++        break;
++    case WM_KILLFOCUS:
++        sr_mouse_reset(&s_mouse);
++        break;
++    case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_LBUTTONDBLCLK:
++    case WM_RBUTTONDOWN: case WM_RBUTTONUP: case WM_RBUTTONDBLCLK:
++    case WM_MBUTTONDOWN: case WM_MBUTTONUP: case WM_MBUTTONDBLCLK:
++        win_mouse_event(h, m, w);
++        return 0;
++    case WM_XBUTTONDOWN: case WM_XBUTTONUP: case WM_XBUTTONDBLCLK:
++        win_mouse_event(h, m - 1, w);       /* WM_MOUSEWHEEL sits between the ranges */
++        return TRUE;
++    case WM_MOUSEWHEEL:
++        if (GetForegroundWindow() == h)
++            sr_mouse_wheel(
++                &s_mouse, (float)GET_WHEEL_DELTA_WPARAM(w) / WHEEL_DELTA);
++        return 0;
++    default:
++        break;
++    }
+     return DefWindowProc(h, m, w, l);
+ }
+ 
+@@ -727,10 +753,11 @@ void gui_present(uint32_t fbaddr, int fmt, uint32_t stride) {
+         TranslateMessage(&msg);
+         DispatchMessageA(&msg);
+     }
++    sr_mouse_poll(&s_mouse);
+     PadState pad;
+     read_pad(&pad);
+     s_buttons = sr_input_buttons(
+-        win_key_down, NULL, win_mouse_down, NULL,
++        win_key_down, NULL, sr_mouse_down, &s_mouse,
+         pad.present ? pad_down : NULL, &pad);
+     int key_x = 0, key_y = 0;
+     sr_input_keyboard_axis(win_key_down, NULL, &key_x, &key_y);
+@@ -755,6 +782,16 @@ void gui_present(uint32_t fbaddr, int fmt, uint32_t stride) {
+         sr_input_gamepad_disconnected();
+         sr_input_analog(raw_x, raw_y, &s_lx, &s_ly);
+     }
++    convert_fb(fbaddr, fmt, stride);
++    HDC dc = GetDC(s_hwnd);
++    RECT cr; GetClientRect(s_hwnd, &cr);
++    StretchDIBits(dc, 0, 0, cr.right, cr.bottom, 0, 0, PSP_W, PSP_H,
++                  s_px, &s_bmi, DIB_RGB_COLORS, SRCCOPY);
++    ReleaseDC(s_hwnd, dc);
++
++#if defined(SR_SDL3VK) || defined(SR_D3D12)
++pace:
++#endif
+     if (getenv("SR_INPUT_LOG")) {
+         static uint32_t previous = UINT32_MAX;
+         if (s_buttons != previous) {
+@@ -766,17 +803,6 @@ void gui_present(uint32_t fbaddr, int fmt, uint32_t stride) {
+             previous = s_buttons;
+         }
+     }
+-
+-    convert_fb(fbaddr, fmt, stride);
+-    HDC dc = GetDC(s_hwnd);
+-    RECT cr; GetClientRect(s_hwnd, &cr);
+-    StretchDIBits(dc, 0, 0, cr.right, cr.bottom, 0, 0, PSP_W, PSP_H,
+-                  s_px, &s_bmi, DIB_RGB_COLORS, SRCCOPY);
+-    ReleaseDC(s_hwnd, dc);
+-
+-#if defined(SR_SDL3VK) || defined(SR_D3D12)
+-pace:
+-#endif
+     update_fps_counter();
+     /* Pace to ~60 Hz so the intro/menus play at a watchable speed. Skipped when the scheduler
+      * already paces vblanks to real time (the default): pacing twice on unaligned grids makes
+diff --git a/src/rt/input_config.c b/src/rt/input_config.c
+index ac9f820..c9bfda9 100644
+--- a/src/rt/input_config.c
++++ b/src/rt/input_config.c
+@@ -166,8 +166,18 @@ static const NameValue s_mouse_names[] = {
+     {"middle", SR_MOUSE_MIDDLE},
+     {"x1", SR_MOUSE_X1},
+     {"x2", SR_MOUSE_X2},
++    {"scroll_up", SR_MOUSE_SCROLL_UP},
++    {"scroll_down", SR_MOUSE_SCROLL_DOWN},
+ };
+ 
++/* v5 marks a file written with the menu mouse layout, so that a later choice to go back to the
++ * old mouse buttons is kept. */
++#if SR_MENU_MOUSE_DEFAULTS
++#define INPUT_CONFIG_HEADER "# KZL input config v5"
++#else
++#define INPUT_CONFIG_HEADER "# KZL input config v4"
++#endif
++
+ static SrInputConfig s_config;
+ static SrInputTwinStickState s_twin_stick_state;
+ static int s_initialized;
+@@ -222,6 +232,30 @@ static void binding_set(
+         if (values[i]) binding->values[binding->count++] = values[i];
+ }
+ 
++/* The shooter layout every config up to v4 was written with. */
++static void shooter_mouse_defaults(SrInputConfig *config) {
++    memset(config->mouse, 0, sizeof(config->mouse));
++    binding_set(&config->mouse[SR_INPUT_L], SR_MOUSE_X2, 0, 0, 0);
++    binding_set(&config->mouse[SR_INPUT_R], SR_MOUSE_RIGHT, 0, 0, 0);
++    binding_set(&config->mouse[SR_INPUT_TRIANGLE], SR_MOUSE_MIDDLE, 0, 0, 0);
++    binding_set(&config->mouse[SR_INPUT_CIRCLE], SR_MOUSE_X1, 0, 0, 0);
++    binding_set(&config->mouse[SR_INPUT_SQUARE], SR_MOUSE_LEFT, 0, 0, 0);
++}
++
++#if SR_MENU_MOUSE_DEFAULTS
++/* Menu layout: left confirms, right goes back, the wheel moves the selection. */
++static void menu_mouse_defaults(SrInputConfig *config) {
++    memset(config->mouse, 0, sizeof(config->mouse));
++    binding_set(&config->mouse[SR_INPUT_UP], SR_MOUSE_SCROLL_UP, 0, 0, 0);
++    binding_set(&config->mouse[SR_INPUT_DOWN], SR_MOUSE_SCROLL_DOWN, 0, 0, 0);
++    binding_set(&config->mouse[SR_INPUT_L], SR_MOUSE_X1, 0, 0, 0);
++    binding_set(&config->mouse[SR_INPUT_R], SR_MOUSE_X2, 0, 0, 0);
++    binding_set(&config->mouse[SR_INPUT_TRIANGLE], SR_MOUSE_MIDDLE, 0, 0, 0);
++    binding_set(&config->mouse[SR_INPUT_CIRCLE], SR_MOUSE_LEFT, 0, 0, 0);
++    binding_set(&config->mouse[SR_INPUT_CROSS], SR_MOUSE_RIGHT, 0, 0, 0);
++}
++#endif
++
+ void sr_input_config_defaults(SrInputConfig *config) {
+     memset(config, 0, sizeof(*config));
+     binding_set(&config->keyboard[SR_INPUT_SELECT],
+@@ -238,11 +272,11 @@ void sr_input_config_defaults(SrInputConfig *config) {
+     binding_set(&config->keyboard[SR_INPUT_CROSS], SR_KEY_SPACE, 0, 0, 0);
+     binding_set(&config->keyboard[SR_INPUT_SQUARE], 'F', 0, 0, 0);
+ 
+-    binding_set(&config->mouse[SR_INPUT_L], SR_MOUSE_X2, 0, 0, 0);
+-    binding_set(&config->mouse[SR_INPUT_R], SR_MOUSE_RIGHT, 0, 0, 0);
+-    binding_set(&config->mouse[SR_INPUT_TRIANGLE], SR_MOUSE_MIDDLE, 0, 0, 0);
+-    binding_set(&config->mouse[SR_INPUT_CIRCLE], SR_MOUSE_X1, 0, 0, 0);
+-    binding_set(&config->mouse[SR_INPUT_SQUARE], SR_MOUSE_LEFT, 0, 0, 0);
++#if SR_MENU_MOUSE_DEFAULTS
++    menu_mouse_defaults(config);
++#else
++    shooter_mouse_defaults(config);
++#endif
+ 
+     binding_set(&config->gamepad[SR_INPUT_SELECT], SR_PAD_BACK, 0, 0, 0);
+     binding_set(&config->gamepad[SR_INPUT_START], SR_PAD_START, 0, 0, 0);
+@@ -831,7 +865,7 @@ static int write_binding(
+ }
+ 
+ static int write_config(FILE *file, const SrInputConfig *config) {
+-    if (fprintf(file, "# KZL input config v4\n") <= 0) return 0;
++    if (fprintf(file, INPUT_CONFIG_HEADER "\n") <= 0) return 0;
+     for (int i = 0; i < SR_INPUT_ACTIONS; i++) {
+         if (!write_binding(
+                 file,
+@@ -985,6 +1019,22 @@ static int binding_equal(
+     return 1;
+ }
+ 
++#if SR_MENU_MOUSE_DEFAULTS
++/* Give older files whose mouse buttons were never changed the menu layout. Everything else in
++ * the file, and any customised mouse layout, stays as it is. */
++static int upgrade_mouse_bindings(SrInputConfig *config, const char *text) {
++    SrInputConfig old;
++    if (!strstr(text, "# KZL input config v") ||
++        strstr(text, INPUT_CONFIG_HEADER))
++        return 0;
++    shooter_mouse_defaults(&old);
++    for (int i = 0; i < SR_INPUT_ACTIONS; i++)
++        if (!binding_equal(&config->mouse[i], &old.mouse[i])) return 0;
++    menu_mouse_defaults(config);
++    return 1;
++}
++#endif
++
+ static int is_legacy_default_config(const SrInputConfig *config) {
+     SrInputConfig legacy;
+     legacy_defaults(&legacy);
+@@ -1097,6 +1147,10 @@ int sr_input_init(void) {
+     int previous_version = strstr(text, "# KZL input config v2") != NULL;
+     int version_three = strstr(text, "# KZL input config v3") != NULL;
+     int ok = sr_input_config_parse(&parsed, text, error, sizeof(error));
++#if SR_MENU_MOUSE_DEFAULTS
++    int mouse_upgraded =
++        ok && !required && upgrade_mouse_bindings(&parsed, text);
++#endif
+     free(text);
+     if (!ok) {
+         fprintf(stderr, "input: invalid %s: %s\n", s_config_path, error);
+@@ -1121,6 +1175,14 @@ int sr_input_init(void) {
+     apply_build_features(&parsed);
+     s_config = parsed;
+     s_initialized = 1;
++#if SR_MENU_MOUSE_DEFAULTS
++    if (mouse_upgraded) {
++        if (sr_input_config_save(&parsed, error, sizeof(error)))
++            fprintf(stderr, "input: updated the default mouse buttons\n");
++        else
++            fprintf(stderr, "input: updated mouse buttons not saved: %s\n", error);
++    }
++#endif
+     fprintf(
+         stderr,
+         "input: loaded %s (deadzone %.3f, curve %.3f, invert_y %d, "
+diff --git a/src/rt/input_config.h b/src/rt/input_config.h
+index b52cce8..e298ed0 100644
+--- a/src/rt/input_config.h
++++ b/src/rt/input_config.h
+@@ -77,6 +77,8 @@ enum SrInputMouse {
+     SR_MOUSE_MIDDLE,
+     SR_MOUSE_X1,
+     SR_MOUSE_X2,
++    SR_MOUSE_SCROLL_UP,
++    SR_MOUSE_SCROLL_DOWN,
+ };
+ 
+ typedef struct SrInputBinding {
+diff --git a/src/rt/input_sdl.h b/src/rt/input_sdl.h
+index 4dfe4f5..b556cf0 100644
+--- a/src/rt/input_sdl.h
++++ b/src/rt/input_sdl.h
+@@ -2,6 +2,7 @@
+ #define PSP_RECOMP_INPUT_SDL_H
+ 
+ #include "input_config.h"
++#include "mouse_input.h"
+ 
+ #include <SDL3/SDL.h>
+ 
+@@ -35,15 +36,38 @@ static inline int sr_input_sdl_key_down(void *context, int key) {
+     return scancode != SDL_SCANCODE_UNKNOWN && keys[scancode];
+ }
+ 
+-static inline int sr_input_sdl_mouse_down(void *context, int button) {
+-    Uint32 state = *(const Uint32 *)context;
+-    switch (button) {
+-    case SR_MOUSE_LEFT: return (state & SDL_BUTTON_LMASK) != 0;
+-    case SR_MOUSE_RIGHT: return (state & SDL_BUTTON_RMASK) != 0;
+-    case SR_MOUSE_MIDDLE: return (state & SDL_BUTTON_MMASK) != 0;
+-    case SR_MOUSE_X1: return (state & SDL_BUTTON_X1MASK) != 0;
+-    case SR_MOUSE_X2: return (state & SDL_BUTTON_X2MASK) != 0;
+-    default: return 0;
++/* Feed one SDL event to the mouse state. Without focus nothing counts: Windows also sends wheel
++ * events to a window that is only under the pointer. */
++static inline void sr_input_sdl_mouse_event(
++    SrMouseInput *mouse, SDL_Window *window, const SDL_Event *event) {
++    int focused = (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS) != 0;
++    int button;
++    switch (event->type) {
++    case SDL_EVENT_WINDOW_FOCUS_LOST:
++        sr_mouse_reset(mouse);
++        break;
++    case SDL_EVENT_MOUSE_BUTTON_DOWN:
++    case SDL_EVENT_MOUSE_BUTTON_UP:
++        switch (event->button.button) {
++        case SDL_BUTTON_LEFT: button = SR_MOUSE_LEFT; break;
++        case SDL_BUTTON_RIGHT: button = SR_MOUSE_RIGHT; break;
++        case SDL_BUTTON_MIDDLE: button = SR_MOUSE_MIDDLE; break;
++        case SDL_BUTTON_X1: button = SR_MOUSE_X1; break;
++        case SDL_BUTTON_X2: button = SR_MOUSE_X2; break;
++        default: return;
++        }
++        if (focused || event->type == SDL_EVENT_MOUSE_BUTTON_UP)
++            sr_mouse_button(
++                mouse, button, event->type == SDL_EVENT_MOUSE_BUTTON_DOWN);
++        break;
++    case SDL_EVENT_MOUSE_WHEEL:
++        if (focused)
++            sr_mouse_wheel(
++                mouse, event->wheel.direction == SDL_MOUSEWHEEL_FLIPPED
++                    ? -event->wheel.y : event->wheel.y);
++        break;
++    default:
++        break;
+     }
+ }
+ 
+diff --git a/src/rt/mouse_input.h b/src/rt/mouse_input.h
+new file mode 100644
+index 0000000..92d141e
+--- /dev/null
++++ b/src/rt/mouse_input.h
+@@ -0,0 +1,81 @@
++#ifndef PSP_RECOMP_MOUSE_INPUT_H
++#define PSP_RECOMP_MOUSE_INPUT_H
++
++#include "input_config.h"
++
++#include <string.h>
++
++/* Mouse state built from window events, so only input meant for the game window counts: a click
++ * that started elsewhere, such as on the launcher's Play button, never reaches the game.
++ * Poll once per presented frame. */
++
++/* Frames a click or wheel notch stays down, and stays up before the next notch. Long enough
++ * for a game that reads the pad every other frame, short enough not to auto-repeat. */
++#define SR_MOUSE_PRESS_POLLS 3
++#define SR_MOUSE_WHEEL_QUEUE 6
++
++typedef struct {
++    int held[SR_MOUSE_X2 + 1];
++    int press_polls[SR_MOUSE_X2 + 1];
++    float wheel_partial;
++    int wheel_steps;        /* queued notches; positive is up */
++    int wheel_button;       /* notch being pressed, or SR_MOUSE_NONE */
++    int wheel_polls;
++    int wheel_gap;
++} SrMouseInput;
++
++static inline void sr_mouse_reset(SrMouseInput *mouse) {
++    memset(mouse, 0, sizeof(*mouse));
++}
++
++static inline void sr_mouse_button(SrMouseInput *mouse, int button, int down) {
++    if (button < SR_MOUSE_LEFT || button > SR_MOUSE_X2) return;
++    mouse->held[button] = down;
++    if (down) mouse->press_polls[button] = SR_MOUSE_PRESS_POLLS;
++}
++
++static inline void sr_mouse_wheel(SrMouseInput *mouse, float notches) {
++    if ((notches > 0 && (mouse->wheel_partial < 0 || mouse->wheel_steps < 0)) ||
++        (notches < 0 && (mouse->wheel_partial > 0 || mouse->wheel_steps > 0))) {
++        mouse->wheel_partial = 0;   /* reversing drops what is still queued */
++        mouse->wheel_steps = 0;
++    }
++    mouse->wheel_partial += notches;
++    int whole = (int)mouse->wheel_partial;
++    mouse->wheel_partial -= (float)whole;
++    mouse->wheel_steps += whole;
++    if (mouse->wheel_steps > SR_MOUSE_WHEEL_QUEUE)
++        mouse->wheel_steps = SR_MOUSE_WHEEL_QUEUE;
++    if (mouse->wheel_steps < -SR_MOUSE_WHEEL_QUEUE)
++        mouse->wheel_steps = -SR_MOUSE_WHEEL_QUEUE;
++}
++
++/* Advance one frame. Call after this frame's events and before sr_mouse_down. */
++static inline void sr_mouse_poll(SrMouseInput *mouse) {
++    for (int i = SR_MOUSE_LEFT; i <= SR_MOUSE_X2; i++)
++        if (mouse->press_polls[i] >= 0) mouse->press_polls[i]--;
++    if (mouse->wheel_button) {
++        if (--mouse->wheel_polls > 0) return;
++        mouse->wheel_button = SR_MOUSE_NONE;
++        mouse->wheel_gap = SR_MOUSE_PRESS_POLLS;
++    }
++    if (mouse->wheel_gap > 0) {
++        mouse->wheel_gap--;
++        return;
++    }
++    if (!mouse->wheel_steps) return;
++    mouse->wheel_button =
++        mouse->wheel_steps > 0 ? SR_MOUSE_SCROLL_UP : SR_MOUSE_SCROLL_DOWN;
++    mouse->wheel_steps += mouse->wheel_steps > 0 ? -1 : 1;
++    mouse->wheel_polls = SR_MOUSE_PRESS_POLLS;
++}
++
++static inline int sr_mouse_down(void *context, int button) {
++    const SrMouseInput *mouse = (const SrMouseInput *)context;
++    if (button == SR_MOUSE_SCROLL_UP || button == SR_MOUSE_SCROLL_DOWN)
++        return mouse->wheel_button == button;
++    if (button < SR_MOUSE_LEFT || button > SR_MOUSE_X2) return 0;
++    return mouse->held[button] || mouse->press_polls[button] >= 0;
++}
++
++#endif

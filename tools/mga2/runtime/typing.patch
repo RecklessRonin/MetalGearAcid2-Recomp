@@ -1,0 +1,104 @@
+diff --git a/src/rt/gpu_d3d12/device.cpp b/src/rt/gpu_d3d12/device.cpp
+index e2646e0..162f355 100644
+--- a/src/rt/gpu_d3d12/device.cpp
++++ b/src/rt/gpu_d3d12/device.cpp
+@@ -1369,7 +1369,7 @@ static void poll_input(int *quit) {
+             *quit = 1;
+             break;
+         case SDL_EVENT_KEY_DOWN:
+-            if (event.key.key == SDLK_ESCAPE) *quit = 1;
++            if (event.key.key == SDLK_ESCAPE && !event.key.repeat && !sr_input_typing()) *quit = 1;
+             if (event.key.key == SDLK_F10 && !event.key.repeat)
+                 dump_ge_state_hotkey();
+             if (event.key.key == SDLK_F11 && !event.key.repeat)
+diff --git a/src/rt/gpu_sdl3vk/sdl3vk.c b/src/rt/gpu_sdl3vk/sdl3vk.c
+index 8dd2b2c..8c28ee2 100644
+--- a/src/rt/gpu_sdl3vk/sdl3vk.c
++++ b/src/rt/gpu_sdl3vk/sdl3vk.c
+@@ -398,7 +398,7 @@ static void poll_input(int *quit) {
+         switch (ev.type) {
+         case SDL_EVENT_QUIT: *quit = 1; break;
+         case SDL_EVENT_KEY_DOWN:
+-            if (ev.key.key == SDLK_ESCAPE) *quit = 1;
++            if (ev.key.key == SDLK_ESCAPE && !ev.key.repeat && !sr_input_typing()) *quit = 1;
+             if (ev.key.key == SDLK_F11 && !ev.key.repeat)
+                 toggle_fullscreen();
+             break;
+diff --git a/src/rt/gui.c b/src/rt/gui.c
+index 97310ec..c41d338 100644
+--- a/src/rt/gui.c
++++ b/src/rt/gui.c
+@@ -284,7 +284,7 @@ static void read_pad(PadState *state) {
+ 
+ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
+     if (m == WM_CLOSE || m == WM_DESTROY) { PostQuitMessage(0); return 0; }
+-    if (m == WM_KEYDOWN && w == VK_ESCAPE) { PostQuitMessage(0); return 0; }
++    if (m == WM_KEYDOWN && w == VK_ESCAPE && !(l & 0x40000000) && !sr_input_typing()) { PostQuitMessage(0); return 0; }
+     if (m == WM_KEYDOWN) sr_input_note_device(SR_DEVICE_KEYBOARD, 0);
+     if (m >= WM_LBUTTONDOWN && m <= WM_XBUTTONDBLCLK)
+         sr_input_note_device(SR_DEVICE_MOUSE, 0);
+diff --git a/src/rt/input_config.c b/src/rt/input_config.c
+index b13efae..9d5d33c 100644
+--- a/src/rt/input_config.c
++++ b/src/rt/input_config.c
+@@ -1281,18 +1281,44 @@ int sr_input_init(void) {
+     return 1;
+ }
+ 
++/* The key that ends the typing is still down then. It presses nothing until all are up. */
++static int s_typing, s_keys_wait;
++static ULONGLONG s_typed;
++
++void sr_input_set_typing(int typing) {
++    if (s_typing && !typing) {
++        s_keys_wait = 1;
++        s_typed = GetTickCount64();
++    }
++    s_typing = typing;
++}
++
++int sr_input_typing(void) {
++    return s_typing || (s_typed && GetTickCount64() - s_typed < 500);
++}
++
++static int no_key(void *context, int key) {
++    (void)context;
++    (void)key;
++    return 0;
++}
++
+ uint32_t sr_input_buttons(
+     SrInputDownFn key_down, void *key_context,
+     SrInputDownFn mouse_down, void *mouse_context,
+     SrInputDownFn pad_down, void *pad_context) {
++    if (!s_typing && s_keys_wait)
++        s_keys_wait = sr_input_config_buttons(
++            &s_config, key_down, key_context, no_key, NULL, no_key, NULL) != 0;
+     return sr_input_config_buttons(
+-        &s_config, key_down, key_context,
++        &s_config, s_typing || s_keys_wait ? no_key : key_down, key_context,
+         mouse_down, mouse_context, pad_down, pad_context);
+ }
+ 
+ void sr_input_keyboard_axis(
+     SrInputDownFn key_down, void *context, int *x, int *y) {
+-    sr_input_config_keyboard_axis(&s_config, key_down, context, x, y);
++    sr_input_config_keyboard_axis(
++        &s_config, s_typing ? no_key : key_down, context, x, y);
+ }
+ 
+ void sr_input_analog(int raw_x, int raw_y, uint8_t *lx, uint8_t *ly) {
+diff --git a/src/rt/input_config.h b/src/rt/input_config.h
+index 4875b9d..7b21e7e 100644
+--- a/src/rt/input_config.h
++++ b/src/rt/input_config.h
+@@ -178,6 +178,9 @@ int sr_input_config_label(
+     char *text, size_t text_size);
+ 
+ int sr_input_init(void);
++/* While text is being typed the keyboard presses no buttons, and Escape does not quit. */
++void sr_input_set_typing(int typing);
++int sr_input_typing(void);
+ uint32_t sr_input_buttons(
+     SrInputDownFn key_down, void *key_context,
+     SrInputDownFn mouse_down, void *mouse_context,

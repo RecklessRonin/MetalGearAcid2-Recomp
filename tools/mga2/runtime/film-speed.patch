@@ -1,0 +1,160 @@
+diff --git a/src/rt/gpu_d3d12/device.cpp b/src/rt/gpu_d3d12/device.cpp
+index 15365aa..eecbd34 100644
+--- a/src/rt/gpu_d3d12/device.cpp
++++ b/src/rt/gpu_d3d12/device.cpp
+@@ -1746,6 +1746,8 @@ static int device_present(uint32_t fbaddr, int format, uint32_t stride) {
+     const bool suppress_output =
+         sched_output_suppressed() && !capture_requested;
+     bool cached_framebuffer = false;
++    bool film = false, film_again = false;
++    static uint32_t s_film_count, s_film_address;
+     if (!suppress_output) {
+         D3D12_TEXTURE_COPY_LOCATION source = {};
+         D3D12_BOX source_box = {};
+@@ -1759,7 +1761,16 @@ static int device_present(uint32_t fbaddr, int format, uint32_t stride) {
+         if (cached_framebuffer) {
+             source_box_ptr = &source_box;
+         } else {
+-            const UINT scale = ged3d12_framebuffer_scale();
++            film = !capture_requested &&
++                mga2_film_shown(SR_HOST(fbaddr), stride * (format == 3 ? 4u : 2u));
++            film_again = film && s_film_count == sr_present_count() && s_film_address == fbaddr;
++            s_film_count = film ? sr_present_count() : 0;
++            s_film_address = fbaddr;
++        }
++        if (!cached_framebuffer && !film_again) {
++            /* More than four times is work for the processor that nobody can see in a film. */
++            const UINT scale = film && ged3d12_framebuffer_scale() > 4u
++                ? 4u : ged3d12_framebuffer_scale();
+             const UINT source_width = PSP_W * scale;
+             const UINT source_height = PSP_H * scale;
+             const UINT row_pitch =
+@@ -1774,7 +1785,6 @@ static int device_present(uint32_t fbaddr, int format, uint32_t stride) {
+                     &upload)) {
+                 return -2;
+             }
+-            memset(upload.cpu, 0, (size_t)upload_size);
+             convert_framebuffer(
+                 static_cast<uint8_t *>(upload.cpu), row_pitch, scale,
+                 fbaddr, format, stride);
+@@ -1793,7 +1803,10 @@ static int device_present(uint32_t fbaddr, int format, uint32_t stride) {
+         D3D12_CPU_DESCRIPTOR_HANDLE rtv =
+             s_rtv_heap->GetCPUDescriptorHandleForHeapStart();
+         rtv.ptr += (SIZE_T)frame_index * s_rtv_stride;
+-        if (!ged3d12_present_record(
++        if (film ? !ged3d12_present_film(
++                film_again ? nullptr : &source, s_backbuffers[frame_index], rtv,
++                s_backbuffer_width, s_backbuffer_height) :
++            !ged3d12_present_record(
+                 &source, source_box_ptr,
+                 s_backbuffers[frame_index], rtv,
+                 s_backbuffer_width, s_backbuffer_height)) {
+diff --git a/src/rt/gpu_d3d12/present.cpp b/src/rt/gpu_d3d12/present.cpp
+index fd8d687..fe342d4 100644
+--- a/src/rt/gpu_d3d12/present.cpp
++++ b/src/rt/gpu_d3d12/present.cpp
+@@ -25,6 +25,8 @@ static const uint8_t k_present_ps_dxil[] =
+ ;
+ 
+ static ID3D12Resource *s_display_texture;
++static ID3D12Resource *s_film_texture;
++static UINT s_film_width;
+ static ID3D12Resource *s_capture_readback;
+ static ID3D12RootSignature *s_present_root_signature;
+ static ID3D12PipelineState *s_present_pipeline;
+@@ -239,6 +241,8 @@ void ged3d12_present_shutdown(void) {
+     RELEASE_COM(s_present_root_signature);
+     RELEASE_COM(s_capture_readback);
+     RELEASE_COM(s_display_texture);
++    RELEASE_COM(s_film_texture);
++    s_film_width = 0;
+     s_display_state = D3D12_RESOURCE_STATE_COMMON;
+     s_render_scale = 0;
+     s_display_width = 0;
+@@ -246,6 +250,55 @@ void ged3d12_present_shutdown(void) {
+     s_capture_row_pitch = 0;
+     s_capture_bytes = 0;
+     s_smaa_enabled = s_smaa_ready = false;
++}
++
++static bool draw_to_window(
++    ID3D12Resource *present_texture, ID3D12Resource *backbuffer,
++    D3D12_CPU_DESCRIPTOR_HANDLE backbuffer_rtv, UINT output_width, UINT output_height);
++
++bool ged3d12_present_film(
++    const D3D12_TEXTURE_COPY_LOCATION *source, ID3D12Resource *backbuffer,
++    D3D12_CPU_DESCRIPTOR_HANDLE backbuffer_rtv, UINT output_width, UINT output_height) {
++    if (!backbuffer || !output_width || !output_height || !s_present_pipeline ||
++        (!source && !s_film_texture)) {
++        fprintf(stderr, "ged3d12: invalid film draw state\n");
++        return false;
++    }
++    ID3D12GraphicsCommandList *command_list = ged3d12_command_list();
++    if (source) {
++        const D3D12_SUBRESOURCE_FOOTPRINT *size = &source->PlacedFootprint.Footprint;
++        if (s_film_texture && s_film_width == size->Width) {
++            transition(command_list, s_film_texture, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
++                       D3D12_RESOURCE_STATE_COPY_DEST);
++        } else {
++            /* the old one may still be in use by the pictures before; wait for them */
++            if (s_film_texture && !ged3d12_graphics_wait_idle()) return false;
++            RELEASE_COM(s_film_texture);
++            D3D12_HEAP_PROPERTIES heap = {};
++            heap.Type = D3D12_HEAP_TYPE_DEFAULT;
++            heap.CreationNodeMask = heap.VisibleNodeMask = 1;
++            D3D12_RESOURCE_DESC desc = {};
++            desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
++            desc.Width = size->Width;
++            desc.Height = size->Height;
++            desc.DepthOrArraySize = desc.MipLevels = 1;
++            desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
++            desc.SampleDesc.Count = 1;
++            if (!check_hr(ged3d12_device()->CreateCommittedResource(
++                    &heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
++                    IID_PPV_ARGS(&s_film_texture)), "create film texture"))
++                return false;
++            s_film_width = size->Width;
++        }
++        D3D12_TEXTURE_COPY_LOCATION destination = {};
++        destination.pResource = s_film_texture;
++        destination.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
++        command_list->CopyTextureRegion(&destination, 0, 0, 0, source, nullptr);
++        transition(command_list, s_film_texture, D3D12_RESOURCE_STATE_COPY_DEST,
++                   D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
++    }
++    return draw_to_window(
++        s_film_texture, backbuffer, backbuffer_rtv, output_width, output_height);
+ }
+ 
+ bool ged3d12_present_record(
+@@ -284,7 +337,14 @@ bool ged3d12_present_record(
+         present_texture = ged3d12_smaa_output();
+         if (!present_texture) return false;
+     }
++    return draw_to_window(
++        present_texture, backbuffer, backbuffer_rtv, output_width, output_height);
++}
+ 
++static bool draw_to_window(
++    ID3D12Resource *present_texture, ID3D12Resource *backbuffer,
++    D3D12_CPU_DESCRIPTOR_HANDLE backbuffer_rtv, UINT output_width, UINT output_height) {
++    ID3D12GraphicsCommandList *command_list = ged3d12_command_list();
+     GeD3D12DescriptorSlice display_srv = {};
+     if (!ged3d12_srv_alloc(1, &display_srv)) return false;
+     D3D12_SHADER_RESOURCE_VIEW_DESC srv = {};
+diff --git a/src/rt/gpu_d3d12/present.h b/src/rt/gpu_d3d12/present.h
+index 9785569..cc0ecc5 100644
+--- a/src/rt/gpu_d3d12/present.h
++++ b/src/rt/gpu_d3d12/present.h
+@@ -27,6 +27,11 @@ uint32_t ged3d12_present_capture_rgb(
+ 
+ bool ged3d12_present_init(void);
+ void ged3d12_present_shutdown(void);
++/* A film's picture, drawn by the processor. It has a texture of its own size, is not smoothed, and
++ * with no source the last one is shown again. */
++bool ged3d12_present_film(
++    const D3D12_TEXTURE_COPY_LOCATION *source, ID3D12Resource *backbuffer,
++    D3D12_CPU_DESCRIPTOR_HANDLE backbuffer_rtv, UINT output_width, UINT output_height);
+ bool ged3d12_present_record(
+     const D3D12_TEXTURE_COPY_LOCATION *source,
+     const D3D12_BOX *source_box,

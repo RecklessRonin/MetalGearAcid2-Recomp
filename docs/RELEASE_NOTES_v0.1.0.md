@@ -1,5 +1,8 @@
 # Metal Gear Acid 2 Recomp v0.1.0
 
+These are the notes of the [original project](https://github.com/Tzeentchnet/MetalGearAcid2-Recomp)
+by Tzeentchnet, which this one continues.
+
 `v0.1.0` is a source-only prerelease for the USA v1.00 release of Metal Gear
 Acid 2 (`ULUS-10077`). It is intended for testing and development, not as a
 full-game compatibility claim.

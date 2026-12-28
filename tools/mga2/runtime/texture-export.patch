@@ -1,0 +1,21 @@
+diff --git a/src/rt/driver.c b/src/rt/driver.c
+index 502d600..de2404d 100644
+--- a/src/rt/driver.c
++++ b/src/rt/driver.c
+@@ -182,6 +182,7 @@ static int executable_sibling_path(
+ #endif
+ 
+ int mga2_music_export(const char *folder);
++int mga2_texture_export(const char *folder);
+ 
+ int main(int argc, char **argv) {
+     uint32_t entry;
+@@ -195,6 +196,8 @@ int main(int argc, char **argv) {
+     for (int i = 1; i < argc; i++) {
+         if (strcmp(argv[i], "--extract-music") == 0)
+             return mga2_music_export(i + 1 < argc ? argv[i + 1] : NULL);
++        if (strcmp(argv[i], "--extract-textures") == 0)
++            return mga2_texture_export(i + 1 < argc ? argv[i + 1] : NULL);
+         if (strcmp(argv[i], "--configure-input") == 0) {
+             int result;
+             if (!sr_input_init()) return 2;

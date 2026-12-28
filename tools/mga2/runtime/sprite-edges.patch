@@ -1,0 +1,125 @@
+diff --git a/src/rt/ge.c b/src/rt/ge.c
+index 28ecf00..0568175 100644
+--- a/src/rt/ge.c
++++ b/src/rt/ge.c
+@@ -1983,6 +1983,51 @@ static void load_primitive_vertex(
+         vf, out);
+ }
+ 
++/* A flat picture that covers one PSP pixel with each of its texels is read at the middle of them,
++ * so nothing next to it in the texture is ever seen. With more pixels than the PSP, the outermost
++ * ones are read beyond those middles, and smooth filtering mixes in the neighbour as a thin line.
++ * Gives the smallest and largest u and v that stay inside; 0 when there is nothing to do. */
++static int picture_inside(const Vtx *cache, uint32_t vbase, uint32_t ibase, int idxfmt,
++                          const VFmt *vf, float inside[4]) {
++    const SrGraphicsConfig *config = sr_graphics_config_get();
++    if (!s_backend || !config || config->internal_resolution < 2 || !ge.tex_enable || ge.clear ||
++        !(ge.tex_filter & 0x101u))
++        return 0;
++    float x[2], y[2];
++    for (int i = 0; i < 4; i++) {
++        Vtx p;
++        load_primitive_vertex(cache, vbase, ibase, idxfmt, i, vf, &p);
++        if (!i) {
++            x[0] = x[1] = p.x;
++            y[0] = y[1] = p.y;
++            inside[0] = inside[1] = p.u;
++            inside[2] = inside[3] = p.v;
++        }
++        x[0] = fminf(x[0], p.x);
++        x[1] = fmaxf(x[1], p.x);
++        y[0] = fminf(y[0], p.y);
++        y[1] = fmaxf(y[1], p.y);
++        inside[0] = fminf(inside[0], p.u);
++        inside[1] = fmaxf(inside[1], p.u);
++        inside[2] = fminf(inside[2], p.v);
++        inside[3] = fmaxf(inside[3], p.v);
++    }
++    float wide = inside[1] - inside[0], high = inside[3] - inside[2];
++    if (wide < 2 || high < 2 || fabsf(wide - (x[1] - x[0])) > 0.01f ||
++        fabsf(high - (y[1] - y[0])) > 0.01f)
++        return 0;
++    if (inside[0] > 0) inside[0] += 0.5f;       /* nothing lies beyond the texture's own edges */
++    if (inside[2] > 0) inside[2] += 0.5f;
++    if (inside[1] < (float)ge.tex_w) inside[1] -= 0.5f;
++    if (inside[3] < (float)ge.tex_h) inside[3] -= 0.5f;
++    return 1;
++}
++
++static void keep_inside(Vtx *p, const float inside[4]) {
++    p->u = fminf(fmaxf(p->u, inside[0]), inside[1]);
++    p->v = fminf(fmaxf(p->v, inside[2]), inside[3]);
++}
++
+ /* Programmable alpha test (ALPHATEST 0xDB: func | ref<<8 | mask<<16). */
+ static int alpha_test(int a) {
+     if (!ge.atest_enable) return 1;
+@@ -4594,6 +4639,9 @@ static void draw_prim(uint32_t op) {
+                 draw_line_vtx(&a,&b,0);
+             }
+         } else if (type == 3 || type == 4 || type == 5) {
++            float inside[4];
++            int inset = type == 5 && count == 4 &&
++                picture_inside(cached, vbase, ibase, idxfmt, &vf, inside);
+             begin_backend_tri_batch(0);
+             for (int i = 2; i < count; i++) {
+                 int i0, i1, i2;
+@@ -4607,6 +4655,11 @@ static void draw_prim(uint32_t op) {
+                     cached, vbase, ibase, idxfmt, i1, &vf, &b);
+                 load_primitive_vertex(
+                     cached, vbase, ibase, idxfmt, i2, &vf, &c);
++                if (inset) {
++                    keep_inside(&a, inside);
++                    keep_inside(&b, inside);
++                    keep_inside(&c, inside);
++                }
+                 /* Same submission-order culling as transform mode (the GE culls in through
+                  * mode too); strips alternate, provoking vertex stays last. */
+                 if (ge.cull_enable && !ge.clear) {
+diff --git a/src/rt/graphics_config.c b/src/rt/graphics_config.c
+index 4954700..4746a5f 100644
+--- a/src/rt/graphics_config.c
++++ b/src/rt/graphics_config.c
+@@ -98,7 +98,7 @@ static const struct { const char *name; size_t at; uint32_t standard; } s_switch
+     {"pause_unfocused", offsetof(SrGraphicsConfig, pause_unfocused), 1},
+     {"title_films", offsetof(SrGraphicsConfig, title_films), 0},
+     {"calm_flashing", offsetof(SrGraphicsConfig, calm_flashing), 1},
+-    {"soft_boxes", offsetof(SrGraphicsConfig, soft_boxes), 1},
++    {"dark_letters", offsetof(SrGraphicsConfig, dark_letters), 1},
+ };
+ #define SWITCHES (int)(sizeof(s_switches) / sizeof(s_switches[0]))
+ 
+@@ -147,7 +147,7 @@ void sr_graphics_config_defaults(SrGraphicsConfig *config) {
+     config->hide_buttons = 0u;
+     config->smooth_surfaces = 0u;
+     config->smooth_video = 0u;
+-    config->smooth_text = 0u;
++    config->smooth_text = 1u;
+     config->ultrawide = 1u;
+     config->autosave = 1u;
+     for (int i = 0; i < SWITCHES; i++) *switch_at(config, i) = s_switches[i].standard;
+diff --git a/src/rt/graphics_config.h b/src/rt/graphics_config.h
+index c58fc10..46744f8 100644
+--- a/src/rt/graphics_config.h
++++ b/src/rt/graphics_config.h
+@@ -63,7 +63,7 @@ typedef struct SrGraphicsConfig {
+     uint32_t pause_unfocused;   /* wait while another window is in use */
+     uint32_t title_films;       /* films that play by themselves at the title */
+     uint32_t calm_flashing;     /* what blinks to be noticed does so slowly */
+-    uint32_t soft_boxes;        /* a plain edge around text boxes */
++    uint32_t dark_letters;        /* smoother letters have a thin dark edge, not a grey one */
+ } SrGraphicsConfig;
+ 
+ void sr_graphics_config_defaults(SrGraphicsConfig *config);
+diff --git a/src/rt/gui.c b/src/rt/gui.c
+index 4084fb4..f3522d6 100644
+--- a/src/rt/gui.c
++++ b/src/rt/gui.c
+@@ -793,6 +793,7 @@ void gui_present(uint32_t fbaddr, int fmt, uint32_t stride) {
+         TranslateMessage(&msg);
+         DispatchMessageA(&msg);
+     }
++    if (sr_window_take_quit()) _Exit(0);
+     {       /* wait while another window is in use, once ours has been */
+         static int been;
+         const SrGraphicsConfig *config = sr_graphics_config_get();

@@ -353,15 +353,13 @@ class OutlineRenderingIntegrationTests(unittest.TestCase):
             self.assertEqual(result.returncode, 2)
             return result.stderr.decode("utf-8", errors="replace")
 
-    def test_sharper_rejects_software_renderer_override(self) -> None:
-        stderr = self.initialization_failure(
-            "renderer=d3d12\ninternal_resolution=4\n"
-            "texture_scale=1\nanti_aliasing=off\noutlines=sharper\n",
-            {"SR_GPU": "sw"},
+    def test_software_draws_original_outlines_for_sharper(self) -> None:
+        original, sharper, off = (
+            self.capture("sw", mode, 1, scene="tutorial")[14_000]
+            for mode in ("original", "sharper", "off")
         )
-        self.assertIn(
-            "sharper outlines require the D3D12 or Vulkan renderer", stderr
-        )
+        self.assertNotEqual(original.pixels, off.pixels)
+        self.assertEqual(original.pixels, sharper.pixels)
 
     def test_vulkan_invalid_scale_cleans_up(self) -> None:
         stderr = self.initialization_failure(

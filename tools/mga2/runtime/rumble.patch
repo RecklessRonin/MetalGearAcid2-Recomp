@@ -1,0 +1,172 @@
+diff --git a/src/rt/input_config.c b/src/rt/input_config.c
+index ae50986..b13efae 100644
+--- a/src/rt/input_config.c
++++ b/src/rt/input_config.c
+@@ -27,6 +27,8 @@ static const uint32_t s_action_bits[SR_INPUT_ACTIONS] = {
+     0x0100, 0x0200, 0x1000, 0x2000, 0x4000, 0x8000,
+ };
+ 
++#define SR_RUMBLE_DEFAULT 2
++
+ enum {
+     SETTING_ANALOG_DEADZONE =
+         SR_INPUT_ACTIONS * 3 + SR_INPUT_ANALOG_DIRECTIONS,
+@@ -42,6 +44,7 @@ enum {
+     SETTING_AIM_INVERT_Y,
+     SETTING_SWAP_CONFIRM,
+     SETTING_PSP_BUTTON_ICONS,
++    SETTING_RUMBLE,
+ };
+ 
+ #define PSP_CTRL_UP 0x0010u
+@@ -267,6 +270,7 @@ static void menu_keyboard_defaults(SrInputConfig *config) {
+ 
+ void sr_input_config_defaults(SrInputConfig *config) {
+     memset(config, 0, sizeof(*config));
++    config->rumble = SR_RUMBLE_DEFAULT;
+     binding_set(&config->keyboard[SR_INPUT_SELECT],
+                 SR_KEY_LEFT_SHIFT, SR_KEY_RIGHT_SHIFT, 0, 0);
+     binding_set(&config->keyboard[SR_INPUT_UP], SR_KEY_UP, 0, 0, 0);
+@@ -547,6 +551,8 @@ int sr_input_config_parse(
+             setting = SETTING_SWAP_CONFIRM;
+         } else if (text_equal(name, "controls.psp_button_icons")) {
+             setting = SETTING_PSP_BUTTON_ICONS;
++        } else if (text_equal(name, "controls.rumble")) {
++            setting = SETTING_RUMBLE;
+         }
+         if (setting < 0) {
+             set_error(error, error_size, line_number, "unknown setting", name);
+@@ -596,6 +602,14 @@ int sr_input_config_parse(
+                 config->psp_button_icons = parsed;
+             else
+                 config->aim_invert_y = parsed;
++        } else if (setting == SETTING_RUMBLE) {
++            if (value[0] < '0' || value[0] > '0' + SR_RUMBLE_MAX || value[1]) {
++                set_error(
++                    error, error_size, line_number,
++                    "rumble must be from 0 to 3", value);
++                return 0;
++            }
++            config->rumble = value[0] - '0';
+         } else {
+             char *end = NULL;
+             errno = 0;
+@@ -967,6 +981,13 @@ static int write_config(FILE *file, const SrInputConfig *config) {
+             "controls.psp_button_icons = true\n") <= 0) {
+         return 0;
+     }
++    if (config->rumble != SR_RUMBLE_DEFAULT &&
++        fprintf(
++            file,
++            "# Controller rumble, from 0 (off) to 3 (strong)\n"
++            "controls.rumble = %d\n", config->rumble) <= 0) {
++        return 0;
++    }
+ #if SR_ENABLE_KZL_TWIN_STICK
+     return fprintf(
+                file,
+@@ -1152,7 +1173,8 @@ static int is_default_config(const SrInputConfig *config) {
+            config->aim_invert_x == defaults.aim_invert_x &&
+            config->aim_invert_y == defaults.aim_invert_y &&
+            config->swap_confirm == defaults.swap_confirm &&
+-           config->psp_button_icons == defaults.psp_button_icons;
++           config->psp_button_icons == defaults.psp_button_icons &&
++           config->rumble == defaults.rumble;
+ }
+ 
+ int sr_input_init(void) {
+@@ -1373,6 +1395,32 @@ int sr_input_set_psp_button_icons(int psp, char *error, size_t error_size) {
+     return sr_input_config_save(&changed, error, error_size);
+ }
+ 
++static float s_rumble_heavy, s_rumble_light;
++static int s_rumble_time;
++
++int sr_input_set_rumble(int strength, char *error, size_t error_size) {
++    SrInputConfig changed = s_config;
++    if (strength < 0 || strength > SR_RUMBLE_MAX) return 0;
++    changed.rumble = s_config.rumble = strength;
++    return sr_input_config_save(&changed, error, error_size);
++}
++
++void sr_input_rumble(float heavy, float light, int milliseconds) {
++    if (heavy > s_rumble_heavy) s_rumble_heavy = heavy;
++    if (light > s_rumble_light) s_rumble_light = light;
++    if (milliseconds > s_rumble_time) s_rumble_time = milliseconds;
++}
++
++int sr_input_take_rumble(float *heavy, float *light) {
++    float strength = (float)s_config.rumble / SR_RUMBLE_MAX;
++    int time = strength > 0 ? s_rumble_time : 0;
++    *heavy = (s_rumble_heavy < 1.0f ? s_rumble_heavy : 1.0f) * strength;
++    *light = (s_rumble_light < 1.0f ? s_rumble_light : 1.0f) * strength;
++    s_rumble_heavy = s_rumble_light = 0;
++    s_rumble_time = 0;
++    return time;
++}
++
+ static int s_active_device = SR_DEVICE_KEYBOARD;
+ static int s_active_pad_style;
+ 
+diff --git a/src/rt/input_config.h b/src/rt/input_config.h
+index 050839e..4875b9d 100644
+--- a/src/rt/input_config.h
++++ b/src/rt/input_config.h
+@@ -13,6 +13,7 @@ extern "C" {
+ #define SR_INPUT_ACTIONS 12
+ #define SR_INPUT_ANALOG_DIRECTIONS 4
+ #define SR_INPUT_MAX_BINDINGS 4
++#define SR_RUMBLE_MAX 3
+ 
+ enum SrInputAction {
+     SR_INPUT_SELECT,
+@@ -131,6 +132,7 @@ typedef struct SrInputConfig {
+     int aim_invert_y;
+     int swap_confirm;       /* keyboard and gamepad: Cross confirms, Circle goes back */
+     int psp_button_icons;   /* on-screen buttons stay the PSP's own */
++    int rumble;             /* 0 is off, SR_RUMBLE_MAX the strongest */
+ } SrInputConfig;
+ 
+ typedef int (*SrInputDownFn)(void *context, int value);
+@@ -208,6 +210,10 @@ int sr_input_set_psp_button_icons(int psp, char *error, size_t error_size);
+ /* The device used last, for on-screen button names. */
+ void sr_input_note_device(int device, int pad_style);
+ int sr_input_active_device(int *pad_style);
++int sr_input_set_rumble(int strength, char *error, size_t error_size);
++/* Ask for a shake: the heavy and the light motor from 0 to 1. The window's thread takes it. */
++void sr_input_rumble(float heavy, float light, int milliseconds);
++int sr_input_take_rumble(float *heavy, float *light);   /* milliseconds, or 0 */
+ const char *sr_input_action_name(int action);
+ int sr_input_config_format_gamepad_binding(
+     const SrInputConfig *config,
+diff --git a/src/rt/input_sdl.h b/src/rt/input_sdl.h
+index 24d7150..d6b59c0 100644
+--- a/src/rt/input_sdl.h
++++ b/src/rt/input_sdl.h
+@@ -154,6 +154,18 @@ static inline void sr_sdl_pointer_update(SrSdlPads *pads) {
+     else SDL_ShowCursor();
+ }
+ 
++/* Only the controller in the player's hands shakes, and not behind another window. */
++static inline int sr_sdl_rumble_update(SDL_Window *window, const SrSdlPads *pads) {
++    SDL_Gamepad *pad = sr_sdl_pads_active(pads);
++    float heavy, light;
++    int time = sr_input_take_rumble(&heavy, &light);
++    if (!time || !pad || sr_input_active_device(NULL) != SR_DEVICE_GAMEPAD ||
++        (window && !(SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS)))
++        return 0;
++    return SDL_RumbleGamepad(
++        pad, (Uint16)(heavy * 65535.0f), (Uint16)(light * 65535.0f), (Uint32)time);
++}
++
+ /* What the options menu needs from the window. */
+ static inline void sr_sdl_options_update(SDL_Window *window, const SrSdlPads *pads) {
+     SDL_Gamepad *pad = sr_sdl_pads_active(pads);
+@@ -162,6 +174,7 @@ static inline void sr_sdl_options_update(SDL_Window *window, const SrSdlPads *pa
+     if (asked >= 0 && asked != now && !SDL_SetWindowFullscreen(window, asked != 0))
+         SDL_Log("full screen: %s", SDL_GetError());
+     sr_window_note_fullscreen(now);
++    sr_sdl_rumble_update(window, pads);
+     if (pad)
+         sr_input_note_right_stick_button(
+             SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_RIGHT_STICK));

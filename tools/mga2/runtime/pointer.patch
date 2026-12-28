@@ -1,0 +1,209 @@
+diff --git a/src/rt/gpu_d3d12/device.cpp b/src/rt/gpu_d3d12/device.cpp
+index fd6e5a9..4cd5489 100644
+--- a/src/rt/gpu_d3d12/device.cpp
++++ b/src/rt/gpu_d3d12/device.cpp
+@@ -1392,9 +1392,8 @@ static void poll_input(int *quit) {
+     const bool *keys = SDL_GetKeyboardState(nullptr);
+     sr_mouse_poll(&s_mouse);
+     s_pad_present = s_pad != nullptr;
+-    s_buttons = sr_input_buttons(
+-        sr_input_sdl_key_down, (void *)keys,
+-        sr_mouse_down, &s_mouse,
++    s_buttons = sr_input_buttons_with_mouse(
++        sr_input_sdl_key_down, (void *)keys, &s_mouse,
+         s_pad ? sr_input_sdl_pad_down : nullptr, s_pad);
+     int key_x = 0;
+     int key_y = 0;
+diff --git a/src/rt/gpu_sdl3vk/sdl3vk.c b/src/rt/gpu_sdl3vk/sdl3vk.c
+index 8675f3d..b04895f 100644
+--- a/src/rt/gpu_sdl3vk/sdl3vk.c
++++ b/src/rt/gpu_sdl3vk/sdl3vk.c
+@@ -419,9 +419,8 @@ static void poll_input(int *quit) {
+     const bool *k = SDL_GetKeyboardState(NULL);
+     sr_mouse_poll(&s_mouse);
+     s_pad_present = s_pad != NULL;
+-    s_buttons = sr_input_buttons(
+-        sr_input_sdl_key_down, (void *)k,
+-        sr_mouse_down, &s_mouse,
++    s_buttons = sr_input_buttons_with_mouse(
++        sr_input_sdl_key_down, (void *)k, &s_mouse,
+         s_pad ? sr_input_sdl_pad_down : NULL, s_pad);
+     int key_x = 0, key_y = 0;
+     sr_input_keyboard_axis(
+diff --git a/src/rt/gui.c b/src/rt/gui.c
+index a541db3..d5f7bb6 100644
+--- a/src/rt/gui.c
++++ b/src/rt/gui.c
+@@ -113,6 +113,14 @@ static int win_key_down(void *context, int key) {
+ 
+ static SrMouseInput s_mouse;
+ 
++static void win_mouse_pointer(HWND window, LPARAM l) {
++    RECT client;
++    if (GetForegroundWindow() != window || !GetClientRect(window, &client)) return;
++    sr_mouse_pointer(
++        &s_mouse, (float)(short)LOWORD(l), (float)(short)HIWORD(l),
++        (float)client.right, (float)client.bottom, 1);
++}
++
+ static void win_mouse_event(HWND window, UINT message, WPARAM w) {
+     static const int buttons[] = {
+         SR_MOUSE_LEFT, SR_MOUSE_RIGHT, SR_MOUSE_MIDDLE, SR_MOUSE_X1};
+@@ -296,9 +304,13 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
+     case WM_KILLFOCUS:
+         sr_mouse_reset(&s_mouse);
+         break;
++    case WM_MOUSEMOVE:
++        win_mouse_pointer(h, l);
++        return 0;
+     case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_LBUTTONDBLCLK:
+     case WM_RBUTTONDOWN: case WM_RBUTTONUP: case WM_RBUTTONDBLCLK:
+     case WM_MBUTTONDOWN: case WM_MBUTTONUP: case WM_MBUTTONDBLCLK:
++        win_mouse_pointer(h, l);
+         win_mouse_event(h, m, w);
+         return 0;
+     case WM_XBUTTONDOWN: case WM_XBUTTONUP: case WM_XBUTTONDBLCLK:
+@@ -756,8 +768,8 @@ void gui_present(uint32_t fbaddr, int fmt, uint32_t stride) {
+     sr_mouse_poll(&s_mouse);
+     PadState pad;
+     read_pad(&pad);
+-    s_buttons = sr_input_buttons(
+-        win_key_down, NULL, sr_mouse_down, &s_mouse,
++    s_buttons = sr_input_buttons_with_mouse(
++        win_key_down, NULL, &s_mouse,
+         pad.present ? pad_down : NULL, &pad);
+     int key_x = 0, key_y = 0;
+     sr_input_keyboard_axis(win_key_down, NULL, &key_x, &key_y);
+diff --git a/src/rt/input_sdl.h b/src/rt/input_sdl.h
+index b556cf0..50afd03 100644
+--- a/src/rt/input_sdl.h
++++ b/src/rt/input_sdl.h
+@@ -42,6 +42,15 @@ static inline void sr_input_sdl_mouse_event(
+     SrMouseInput *mouse, SDL_Window *window, const SDL_Event *event) {
+     int focused = (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS) != 0;
+     int button;
++    if (focused && (event->type == SDL_EVENT_MOUSE_MOTION ||
++                    event->type == SDL_EVENT_MOUSE_BUTTON_DOWN)) {
++        int width = 0, height = 0;
++        int motion = event->type == SDL_EVENT_MOUSE_MOTION;
++        SDL_GetWindowSize(window, &width, &height);
++        sr_mouse_pointer(
++            mouse, motion ? event->motion.x : event->button.x,
++            motion ? event->motion.y : event->button.y, (float)width, (float)height, 0);
++    }
+     switch (event->type) {
+     case SDL_EVENT_WINDOW_FOCUS_LOST:
+         sr_mouse_reset(mouse);
+diff --git a/src/rt/mouse_input.h b/src/rt/mouse_input.h
+index 92d141e..b47e256 100644
+--- a/src/rt/mouse_input.h
++++ b/src/rt/mouse_input.h
+@@ -13,6 +13,7 @@
+  * for a game that reads the pad every other frame, short enough not to auto-repeat. */
+ #define SR_MOUSE_PRESS_POLLS 3
+ #define SR_MOUSE_WHEEL_QUEUE 6
++#define SR_MOUSE_DRAG 5.0f      /* game pixels a click may wander before it is a drag */
+ 
+ typedef struct {
+     int held[SR_MOUSE_X2 + 1];
+@@ -22,6 +23,16 @@ typedef struct {
+     int wheel_button;       /* notch being pressed, or SR_MOUSE_NONE */
+     int wheel_polls;
+     int wheel_gap;
++    float pointer_x;        /* in game pixels (480x272); outside that in the black bars */
++    float pointer_y;
++    int pointer_moved;      /* since the menu code last looked, as are the next three */
++    int left_pressed;
++    int left_clicked;       /* pressed and released without dragging */
++    int other_input;        /* a button from the wheel, keys, controller or another click */
++    int left_captured;      /* the menu code handles this left click; hide it from the bindings */
++    int left_dragged;       /* the pointer has travelled since the press */
++    float press_x;
++    float press_y;
+ } SrMouseInput;
+ 
+ static inline void sr_mouse_reset(SrMouseInput *mouse) {
+@@ -30,6 +41,16 @@ static inline void sr_mouse_reset(SrMouseInput *mouse) {
+ 
+ static inline void sr_mouse_button(SrMouseInput *mouse, int button, int down) {
+     if (button < SR_MOUSE_LEFT || button > SR_MOUSE_X2) return;
++    if (button == SR_MOUSE_LEFT) {
++        if (down) {
++            mouse->left_pressed = 1;
++            mouse->left_dragged = 0;
++            mouse->press_x = mouse->pointer_x;
++            mouse->press_y = mouse->pointer_y;
++        } else if (mouse->held[button] && !mouse->left_dragged) {
++            mouse->left_clicked = 1;
++        }
++    }
+     mouse->held[button] = down;
+     if (down) mouse->press_polls[button] = SR_MOUSE_PRESS_POLLS;
+ }
+@@ -50,10 +71,35 @@ static inline void sr_mouse_wheel(SrMouseInput *mouse, float notches) {
+         mouse->wheel_steps = -SR_MOUSE_WHEEL_QUEUE;
+ }
+ 
++/* Pointer position in a window whose picture is centred with black bars, or stretched over all
++ * of it. */
++static inline void sr_mouse_pointer(
++    SrMouseInput *mouse, float x, float y, float width, float height, int stretched) {
++    if (width <= 0 || height <= 0) return;
++    float scale_x = width / 480.0f;
++    float scale_y = height / 272.0f;
++    if (!stretched) {
++        if (scale_x > scale_y) scale_x = scale_y;
++        else scale_y = scale_x;
++    }
++    x = (x - (width - 480.0f * scale_x) * 0.5f) / scale_x;
++    y = (y - (height - 272.0f * scale_y) * 0.5f) / scale_y;
++    if (x == mouse->pointer_x && y == mouse->pointer_y) return;
++    mouse->pointer_x = x;
++    mouse->pointer_y = y;
++    if (mouse->held[SR_MOUSE_LEFT]) {
++        float dx = x - mouse->press_x, dy = y - mouse->press_y;
++        if (dx * dx + dy * dy > SR_MOUSE_DRAG * SR_MOUSE_DRAG) mouse->left_dragged = 1;
++    }
++    mouse->pointer_moved = 1;
++}
++
+ /* Advance one frame. Call after this frame's events and before sr_mouse_down. */
+ static inline void sr_mouse_poll(SrMouseInput *mouse) {
+     for (int i = SR_MOUSE_LEFT; i <= SR_MOUSE_X2; i++)
+         if (mouse->press_polls[i] >= 0) mouse->press_polls[i]--;
++    if (!mouse->held[SR_MOUSE_LEFT] && mouse->press_polls[SR_MOUSE_LEFT] < 0)
++        mouse->left_captured = 0;
+     if (mouse->wheel_button) {
+         if (--mouse->wheel_polls > 0) return;
+         mouse->wheel_button = SR_MOUSE_NONE;
+@@ -75,7 +121,30 @@ static inline int sr_mouse_down(void *context, int button) {
+     if (button == SR_MOUSE_SCROLL_UP || button == SR_MOUSE_SCROLL_DOWN)
+         return mouse->wheel_button == button;
+     if (button < SR_MOUSE_LEFT || button > SR_MOUSE_X2) return 0;
++    if (button == SR_MOUSE_LEFT && mouse->left_captured) return 0;
+     return mouse->held[button] || mouse->press_polls[button] >= 0;
+ }
+ 
++/* A game can define SR_MENU_POINTER as the name of a function that points at its menus. */
++#ifdef SR_MENU_POINTER
++#ifdef __cplusplus
++extern "C"
++#endif
++uint32_t SR_MENU_POINTER(SrMouseInput *mouse);
++#endif
++
++static inline uint32_t sr_input_buttons_with_mouse(
++    SrInputDownFn key_down, void *key_context, SrMouseInput *mouse,
++    SrInputDownFn pad_down, void *pad_context) {
++    uint32_t pointer = 0;
++#ifdef SR_MENU_POINTER
++    pointer = SR_MENU_POINTER(mouse);
++#endif
++    uint32_t buttons = sr_input_buttons(
++        key_down, key_context, sr_mouse_down, mouse, pad_down, pad_context);
++    if (!buttons) return pointer;
++    mouse->other_input = 1;
++    return buttons;
++}
++
+ #endif
